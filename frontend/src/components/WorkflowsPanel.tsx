@@ -13,7 +13,7 @@ interface DraftStep {
 const CAPABILITY_OPTIONS = [
   { key: "text-to-3d", label: "3D (Text-to-3D)", paramKey: "prompt", defaultVal: "" },
   { key: "text-to-image", label: "Imagem (Text-to-Image)", paramKey: "prompt", defaultVal: "Um robô futurista minimalista" },
-  { key: "text-to-speech", label: "Áudio (Text-to-Speech)", paramKey: "text", defaultVal: "Workflow concluído com sucesso no Nexus AI." },
+  { key: "text-to-speech", label: "Áudio (Text-to-Speech)", paramKey: "text", defaultVal: "Workflow concluído com sucesso no NexusAI." },
   { key: "image-to-3d", label: "Imagem anterior para relevo 3D", paramKey: "prompt", defaultVal: "" },
   { key: "image-to-video", label: "Animar imagem anterior", paramKey: "duration_seconds", defaultVal: "4" },
   { key: "text-to-video", label: "Vídeo (Text-to-Video)", paramKey: "prompt", defaultVal: "Câmera girando suavemente" },

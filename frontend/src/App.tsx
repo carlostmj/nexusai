@@ -397,7 +397,7 @@ export default function App() {
 
   const activeStream = activeSessionId ? streamsBySession[activeSessionId] : undefined;
   const activeModelMatch = localModels.find((m) => m.alias === activeProvider?.model_id);
-  const activeDisplayName = activeModelMatch?.display_name || activeProvider?.model_id || "Nexus Local AI";
+  const activeDisplayName = activeModelMatch?.display_name || activeProvider?.model_id || "NexusAI";
   const supportsThinking = true;
   const supportsVision = Boolean(
     activeModelMatch?.supports_vision ||
@@ -953,7 +953,7 @@ export default function App() {
           <div className="mb-3 flex items-center justify-between px-1">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
               <Sparkles className="h-4 w-4 text-emerald-400" />
-              <span>Nexus AI</span>
+              <span>NexusAI</span>
             </div>
             <div ref={notifRef} className="relative flex items-center gap-1">
               <button

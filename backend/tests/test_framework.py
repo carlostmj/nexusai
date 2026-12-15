@@ -1,4 +1,4 @@
-"""Testes automatizados dos módulos centrais e API do Local AI Assistant Framework."""
+"""Testes automatizados dos módulos centrais e API do NexusAI."""
 
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ def test_memory_service(db_session):
 
     cross_hits = ms.search_relevant(db_session, "Me ajude com Python", limit=5)
     assert any("Carlos" in h.content for h in cross_hits)
-    assert "Nexus AI" in ContextBuilder.CORE_SYSTEM_PROMPT
+    assert "NexusAI" in ContextBuilder.CORE_SYSTEM_PROMPT
 
 
 @pytest.mark.asyncio

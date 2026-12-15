@@ -36,7 +36,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    assistant_name: str = "Nexus Local AI"
+    assistant_name: str = "NexusAI"
     assistant_host: str = "0.0.0.0"
     assistant_port: int = 8000
 

@@ -1,4 +1,4 @@
-"""Contratos universais de Capabilities, Artefatos e Adaptadores do Nexus AI."""
+"""Contratos universais de capacidades, artefatos e adaptadores do NexusAI."""
 
 from __future__ import annotations
 

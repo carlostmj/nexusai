@@ -1,1 +1,1 @@
-﻿"""CLI modular do Nexus Local AI."""
+"""CLI modular do NexusAI."""

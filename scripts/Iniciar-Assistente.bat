@@ -1,7 +1,7 @@
 @echo off
 setlocal
 chcp 65001 >nul
-title Nexus Local AI
+title NexusAI
 
 set "ROOT=%~dp0.."
 for %%I in ("%ROOT%") do set "ROOT=%%~fI"
@@ -21,7 +21,7 @@ for /f "usebackq delims=" %%I in (`powershell -NoProfile -Command "(Get-NetIPAdd
 cls
 echo.
 echo  ============================================================
-echo    NEXUS LOCAL AI
+echo    NEXUSAI
 echo  ============================================================
 echo    Local         : http://127.0.0.1:8000
 if defined LAN_IP (

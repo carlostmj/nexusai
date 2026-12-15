@@ -31,7 +31,7 @@ class ContextBuilder:
     """Monta o prompt final respeitando prioridades e orçamento do modelo."""
 
     CORE_SYSTEM_PROMPT = (
-        "Identidade: Você é a Nexus AI, assistente local.\n"
+        "Identidade: Você é o NexusAI, assistente local.\n"
         f"Ambiente (só cite em tarefas técnicas): {platform.system()} {platform.release()} PowerShell.\n"
         "Regras:\n"
         "- Responda sempre em português do Brasil, de forma natural e objetiva.\n"

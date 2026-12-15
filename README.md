@@ -1,45 +1,59 @@
-# Nexus Local AI — Local AI Assistant Framework
+# NexusAI
 
-Assistente de IA local modular, inspirado na experiência do ChatGPT, com backend **FastAPI + SQLite + Pydantic** orquestrando provedores LLM locais (`llama.cpp`, LM Studio, Ollama, OpenAI-compatible), contexto dinâmico, compactação estruturada, memória persistente, skills carregadas sob demanda, ferramentas seguras e CLI compartilhada.
+Assistente de IA local com interface web e CLI sobre o mesmo backend. O NexusAI combina provedores locais e compatíveis com a API da OpenAI, ferramentas, skills, memória, pesquisa na web e geração de mídia. Recursos que dependem de modelos ou motores específicos só ficam disponíveis quando esses componentes estão instalados e configurados.
 
-## Como Iniciar
+## O que o NexusAI oferece
 
-1. **Inicie o servidor do modelo local** (por exemplo, `V:\Dev\llama\Iniciar-Llama-Server.bat` na porta `8080`).
-2. **Inicie o Nexus Local AI**:
-   - Execute `scripts\Iniciar-Assistente.bat`
-   - Acesse no navegador: **http://127.0.0.1:8000**
+- Chat web com streaming, histórico e painel de execução das ferramentas.
+- CLI que usa o mesmo `AgentRuntime` do site; inclui conversa, status, modelos, ferramentas, skills e avaliação.
+- Seleção automática de skills por tarefa, com pesquisa no catálogo quando necessário.
+- Provedores locais e remotos, configurados pela interface de modelos.
+- Ferramentas para arquivos, código, pesquisa e operações no Windows, além de recursos de áudio, imagem, vídeo e 3D conforme os motores disponíveis.
+- Model Hub para consultar e baixar componentes compatíveis.
 
-## Skills e pesquisa automática
+## Início rápido no Windows
 
-Com o contexto ativo, o Nexus combina até três especialidades a partir do pedido e dos nomes dos anexos. O modelo pode consultar o catálogo com `search_skills` durante a tarefa. O painel da conversa mostra quais especialidades foram usadas. Em **Configurações → Skills**, as alterações e o estado de cada skill ficam salvos no disco.
-
-| Pedido | Especialidades esperadas |
-| --- | --- |
-| Otimize a API FastAPI com Python e pytest | Python, APIs e desempenho |
-| Faça engenharia reversa de um arquivo binário | Engenharia reversa e formatos de arquivo |
-| Analise uma planilha CSV em Python | Dados e Python |
-
-O modelo pode chamar `web_search` quando faltar informação pública. Para algumas perguntas atuais ou quando a resposta expressa incerteza, o agente também pode iniciar uma busca automaticamente. As consultas são enviadas ao DuckDuckGo e o Nexus pode ler páginas dos resultados. Para restringir o turno aos dados disponíveis, escreva “sem internet”. Para uma pesquisa local, use “pesquise nos arquivos”.
-
-Cada pasta em `skills/` contém um `skill.yaml` com identificação, gatilhos e ferramentas e um `instructions.md` com orientações. Use expressões específicas do domínio. A prioridade desempata correspondências de mesma pontuação.
-
-## Pastas e programas do Windows
-
-O Nexus reconhece o destino em pedidos como “Na Área de Trabalho crie um projeto Loja” ou “Procure planilhas nos Downloads”. Também aceita caminhos locais, por exemplo `"D:\Meus Projetos"`. Use aspas em caminhos com espaços. Para continuar no destino do pedido anterior, mantenha o contexto ativo e diga “continue nessa pasta”.
-
-A ferramenta `windows_package` usa WinGet para localizar, consultar, baixar ou instalar um pacote pelo ID. Downloads vão para a pasta indicada ou para Downloads. A ferramenta `hyper_v` consulta ou ativa o recurso sem reiniciar o PC. Instalações e recursos dependem das permissões do processo, da edição do Windows e dos pacotes disponíveis. O modo somente leitura exclui as duas ferramentas.
-
-## CLI Compartilhada
+Requisitos: Windows 10/11, Python 3.11 ou superior e Node.js LTS. O GitHub contém o código-fonte; os bancos locais, credenciais, engines e pesos dos modelos ficam fora do repositório.
 
 ```powershell
-cd V:\Dev\local-ai-assistant
-.\backend\.venv\Scripts\python.exe .\cli\assistant_cli.py status
-.\backend\.venv\Scripts\python.exe .\cli\assistant_cli.py chat
+git clone https://github.com/carlostmj/nexusai.git
+cd nexusai
+
+py -3.11 -m venv backend\.venv
+.\backend\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\backend\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+
+cd frontend
+npm ci
+npm run build
+cd ..
+
+.\scripts\Iniciar-Assistente.bat
 ```
 
-## Testes Automatizados
+Abra <http://127.0.0.1:8000>. Para uma conversa, configure ou escolha um provedor em **Configurações → Modelos**. Um servidor local, como `llama.cpp`, precisa estar ativo e apontado para a URL correta; provedores remotos precisam de uma chave inserida nas configurações locais.
+
+Mais detalhes: [instalação e configuração](docs/INSTALACAO.md), [CLI](docs/CLI.md), [dados e credenciais](docs/DADOS_E_CREDENCIAIS.md), [arquitetura](docs/NEXUSAI_ECOSYSTEM_ARCHITECTURE.md) e [checklist de implementação](docs/IMPLEMENTATION_CHECKLIST.md).
+
+## Skills
+
+As skills ficam em `skills/`. Cada pasta tem `skill.yaml` (identidade, gatilhos e metadados) e `instructions.md` (orientações operacionais); algumas também incluem referências. O agente seleciona skills pelo conteúdo da tarefa e pode consultar `search_skills`. Não é necessário escolher uma skill manualmente.
+
+## Dados locais e segurança
+
+O `.gitignore` exclui configuração `.env`, banco de dados, logs, mídia gerada, modelos e binários de engines. Essas exclusões protegem os dados locais contra commits acidentais; elas não apagam arquivos. Consulte [dados e credenciais](docs/DADOS_E_CREDENCIAIS.md) antes de fazer alterações no ignore ou preparar um novo commit.
+
+O servidor iniciado pelo script do Windows escuta em todas as interfaces de rede (`0.0.0.0:8000`) para permitir acesso pela rede local. Use o endereço `127.0.0.1` para acesso apenas neste computador; em redes compartilhadas, restrinja a exposição pela configuração de rede/firewall.
+
+## Desenvolvimento e validação
 
 ```powershell
-cd V:\Dev\local-ai-assistant
-.\backend\.venv\Scripts\pytest.exe backend\tests -v
+# Backend
+.\backend\.venv\Scripts\python.exe -m pytest backend\tests -q
+
+# Frontend
+cd frontend
+npm run build
 ```
+
+O checklist de implementação registra funcionalidades e pendências conhecidas. Contribuições devem evitar enviar bancos, arquivos `.env`, chaves, modelos ou dados pessoais.

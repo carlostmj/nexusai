@@ -1,6 +1,8 @@
-# NEXUS AI — Checklist de Implementação por Etapas
+# NexusAI — Checklist de Implementação por Etapas
 
-Referência arquitetural: [NEXUS_ECOSYSTEM_ARCHITECTURE.md](./NEXUS_ECOSYSTEM_ARCHITECTURE.md)
+Referência: [arquitetura atual do NexusAI](./NEXUSAI_ECOSYSTEM_ARCHITECTURE.md).
+
+> Este checklist é um registro por etapas e pode conter itens históricos. Consulte os guias em `docs/` e confirme funcionalidades no código e nos testes atuais.
 
 ---
 

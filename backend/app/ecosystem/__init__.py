@@ -1,1 +1,1 @@
-"""Nexus AI - Universal AI Ecosystem adapters and core."""
+"""Adaptadores e núcleo do ecossistema NexusAI."""

@@ -1,4 +1,4 @@
-"""CLI modular do Nexus Local AI."""
+"""CLI modular do NexusAI."""
 
 from __future__ import annotations
 
