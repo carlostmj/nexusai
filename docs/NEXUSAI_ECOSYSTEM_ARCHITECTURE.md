@@ -64,7 +64,7 @@ Consulte [Dados e credenciais](DADOS_E_CREDENCIAIS.md) para caminhos, backups e 
 
 ## Fluxo de uma mensagem
 
-1. O frontend envia a mensagem ou a CLI chama o runtime diretamente.
+1. O frontend envia a mensagem ou a CLI chama o runtime diretamente. URLs explícitas são lidas com `web_fetch` antes da resposta, quando a ferramenta web está habilitada.
 2. O runtime carrega sessão, contexto, memória e skills disponíveis.
 3. O provedor produz texto e, quando necessário, chamadas de ferramentas.
 4. O registro valida e executa cada ferramenta habilitada; atualizações seguem para a UI/CLI.

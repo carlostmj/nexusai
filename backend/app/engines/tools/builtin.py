@@ -402,6 +402,7 @@ def register_builtin_tools(
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 ctype = resp.headers.get("Content-Type", "")
                 raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+                url = resp.geturl() if hasattr(resp, "geturl") else url
         except urllib.error.URLError as exc:
             if timeout == 20 and "CERTIFICATE_VERIFY_FAILED" in str(exc):
                 proc = subprocess.run(["curl.exe", "-sSL", "--max-time", "20", "-A", USER_AGENT, url], capture_output=True, timeout=25)
@@ -411,6 +412,8 @@ def register_builtin_tools(
                 ctype = "text/html"
             else:
                 return {"ok": False, "error": str(exc)}
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", raw, flags=re.IGNORECASE | re.DOTALL)
+        title = _strip_html(title_match.group(1)).strip()[:200] if title_match else ""
         text = _strip_html(raw) if ("html" in ctype.lower() or "<html" in raw[:400].lower()) else raw.strip()
         all_lines = text.splitlines()
         total_lines = len(all_lines)
@@ -424,13 +427,14 @@ def register_builtin_tools(
             return {
                 "ok": True,
                 "url": url,
+                "title": title,
                 "start_line": s_idx,
                 "end_line": min(e_idx, total_lines),
                 "total_lines": total_lines,
                 "has_more": e_idx < total_lines,
                 "content": content,
             }
-        return {"ok": True, "url": url, "total_lines": total_lines, "content": text[:max_chars]}
+        return {"ok": True, "url": url, "title": title, "total_lines": total_lines, "content": text[:max_chars]}
 
     def get_datetime(_: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now()

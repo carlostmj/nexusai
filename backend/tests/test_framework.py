@@ -501,6 +501,75 @@ def test_agent_fallback_python_call(tmp_path):
     assert '"query": "llama.cpp novidades"' in cli_calls[0]["function"]["arguments"]
 
 
+def test_extract_explicit_urls_for_direct_page_fetch(tmp_path):
+    reg = ToolRegistry()
+    register_builtin_tools(reg, workspace_dir=tmp_path)
+    rt = AgentRuntime(tool_registry=reg, skill_registry=SkillRegistry())
+    urls = rt._extract_http_urls("Analise https://example.com/a?x=1, e www.example.org.")
+    assert urls == ["https://example.com/a?x=1", "https://www.example.org"]
+
+
+@pytest.mark.asyncio
+async def test_agent_fetches_a_link_without_search_terms(db_session, tmp_path, monkeypatch):
+    class LinkProvider(BaseLLMProvider):
+        def __init__(self):
+            super().__init__(
+                ProviderConfigContract(
+                    id="llama_cpp_local",
+                    name="Mock",
+                    provider_type=ProviderType.LLAMA_CPP,
+                    base_url="http://127.0.0.1:8080",
+                    model_id="gemma-3-1b-it-Q4_K_M",
+                )
+            )
+
+        async def healthcheck(self):
+            return ProviderStatus.ONLINE, {}
+
+        async def list_models(self):
+            return ["gemma-3-1b-it-Q4_K_M"]
+
+        async def chat_complete(self, messages, tools=None):
+            return {"content": "Resumo do artigo consultado.", "tool_calls": []}
+
+        async def chat_stream(self, messages, tools=None):
+            yield {"done": False, "content": "Resumo do artigo consultado.", "tool_calls": []}
+            yield {"done": True}
+
+    reg = ToolRegistry()
+    register_builtin_tools(reg, workspace_dir=tmp_path)
+    fetched = []
+
+    async def fake_web_fetch(args):
+        fetched.append(args["url"])
+        return {
+            "ok": True,
+            "url": args["url"],
+            "title": "Artigo de exemplo",
+            "content": "Texto do artigo para análise.",
+        }
+
+    reg.get("web_fetch").handler = fake_web_fetch
+    rt = AgentRuntime(tool_registry=reg, skill_registry=SkillRegistry())
+    monkeypatch.setattr("app.core.agent.runtime.get_active_provider_config", lambda db: LinkProvider().config)
+    monkeypatch.setattr("app.core.agent.runtime.build_provider_client", lambda cfg: LinkProvider())
+    session = SessionService().create_session(db_session, title="Link")
+
+    events = [
+        event
+        async for event in rt.run_stream(
+            db_session, session_id=session.id, user_message="https://example.com/article"
+        )
+    ]
+    completed = next(event["data"] for event in events if event["event"] == "agent.completed")
+    tool_calls = [event["data"]["name"] for event in events if event["event"] == "agent.tool_call"]
+    assert fetched == ["https://example.com/article"]
+    assert tool_calls == ["web_fetch"]
+    assert completed["sources"] == [
+        {"title": "Artigo de exemplo", "url": "https://example.com/article"}
+    ]
+
+
 @pytest.mark.asyncio
 async def test_agent_enforces_web_search_and_extracts_sources(db_session, tmp_path, monkeypatch):
     class HallucinatingProvider(BaseLLMProvider):

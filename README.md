@@ -7,7 +7,7 @@ Assistente de IA local com interface web e CLI sobre o mesmo backend. O NexusAI 
 - Chat web com streaming, histórico e painel de execução das ferramentas.
 - CLI que usa o mesmo `AgentRuntime` do site; inclui conversa, status, modelos, ferramentas, skills e avaliação.
 - Seleção automática de skills por tarefa, com pesquisa no catálogo quando necessário.
-- Provedores locais e remotos, configurados pela interface de modelos.
+- Provedores locais e remotos, configurados pela interface de modelos, com pesquisa web e leitura automática de links enviados.
 - Ferramentas para arquivos, código, pesquisa e operações no Windows, além de recursos de áudio, imagem, vídeo e 3D conforme os motores disponíveis.
 - Model Hub para consultar e baixar componentes compatíveis.
 
