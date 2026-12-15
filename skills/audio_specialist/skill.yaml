@@ -1,0 +1,24 @@
+id: audio_specialist
+name: Áudio e transcrição
+description: Narração, síntese de voz e transcrição de arquivos de áudio.
+category: media
+version: "2.0.0"
+priority: 78
+triggers:
+  - "áudio"
+  - "voz"
+  - "narrar"
+  - "narração"
+  - "leia em voz"
+  - "tts"
+  - "transcrever"
+  - "transcrição"
+  - "transcreva"
+  - "whisper"
+  - "wav"
+  - "mp3"
+required_tools:
+  - text_to_speech
+  - transcribe_audio
+  - apply_audio_fx
+  - detect_speech_segments

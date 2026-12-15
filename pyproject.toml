@@ -1,0 +1,31 @@
+[project]
+name = "local-ai-assistant"
+version = "0.1.0"
+description = "Framework modular de assistente de IA local com Web UI, CLI, Tool Engine, Skills, Context Engine e Agent Runtime."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "python-multipart",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.8.0",
+    "pydantic-settings>=2.4.0",
+    "sqlalchemy>=2.0.30",
+    "httpx>=0.27.0",
+    "pyyaml>=6.0.1",
+    "pillow",
+    "imageio-ffmpeg",
+    "numpy",
+    "onnxruntime",
+    "kokoro-onnx",
+    "soundfile",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+asyncio_mode = "auto"

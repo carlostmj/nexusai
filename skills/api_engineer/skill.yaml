@@ -1,0 +1,28 @@
+id: api_engineer
+name: APIs e integrações
+description: Contratos HTTP, FastAPI, REST, streaming e integração entre cliente e servidor.
+category: backend
+version: "2.0.0"
+priority: 78
+triggers:
+  - "api"
+  - "apis"
+  - "api rest"
+  - "restful"
+  - "fastapi"
+  - "endpoint"
+  - "endpoints"
+  - "webhook"
+  - "openapi"
+  - "swagger"
+  - "websocket"
+  - "sse"
+  - "graphql"
+  - "integração http"
+required_tools:
+  - read_file
+  - search_files
+  - edit_file
+  - write_file
+  - execute_python
+  - execute_powershell

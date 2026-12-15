@@ -1,0 +1,19 @@
+id: video_producer
+name: Video Producer
+description: Produção de vídeos (.mp4) a partir de texto ou imagem.
+category: media
+version: "1.0.0"
+priority: 80
+triggers:
+  - criar vídeo
+  - crie um vídeo
+  - faça um vídeo
+  - gerar vídeo
+  - gere um vídeo
+  - animação
+  - animar
+  - clipe
+  - mp4
+required_tools:
+  - generate_video
+  - generate_image

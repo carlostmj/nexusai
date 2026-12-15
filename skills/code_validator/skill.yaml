@@ -1,0 +1,26 @@
+id: code_validator
+name: Validação de código
+description: Reprodução de falhas, testes focados e verificação de regressões.
+category: engineering
+version: "2.0.0"
+priority: 85
+triggers:
+  - "validar"
+  - "valide"
+  - "testar"
+  - "teste"
+  - "testes"
+  - "testar código"
+  - "depurar"
+  - "bug"
+  - "erro"
+  - "traceback"
+  - "falha no build"
+  - "corrija o código"
+  - "revisão de código"
+  - "code review"
+required_tools:
+  - read_file
+  - list_directory
+  - execute_python
+  - execute_powershell

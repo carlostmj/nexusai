@@ -1,0 +1,31 @@
+id: python_developer
+name: Python • Desenvolvimento
+description: Implementação, depuração e refatoração de scripts, pacotes e serviços Python.
+category: engineering
+version: "2.0.0"
+priority: 80
+triggers:
+  - "python"
+  - ".py"
+  - "pytest"
+  - "fastapi"
+  - "flask"
+  - "django"
+  - "asyncio"
+  - "pydantic"
+  - "pip"
+  - "venv"
+  - "pyproject.toml"
+  - "traceback"
+  - "pandas"
+  - "numpy"
+  - "jupyter"
+  - "poetry"
+  - "sqlalchemy"
+required_tools:
+  - read_file
+  - search_files
+  - edit_file
+  - write_file
+  - execute_python
+  - list_directory

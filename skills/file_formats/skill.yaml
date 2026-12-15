@@ -1,0 +1,22 @@
+id: file_formats
+name: Formatos de arquivo
+description: Identificação de estruturas de dados, leitura de arquivos legados e conversão entre formatos.
+category: data
+version: "2.0.0"
+priority: 78
+triggers:
+  - "formato binário"
+  - "arquivo binário"
+  - "arquivo dat"
+  - "formato desconhecido"
+  - "formato proprietário"
+  - "engenharia reversa de arquivo"
+  - "estrutura do arquivo"
+  - "decodificar arquivo"
+  - "converter arquivo"
+  - "cabeçalho binário"
+required_tools:
+  - list_directory
+  - read_file
+  - execute_python
+  - write_file

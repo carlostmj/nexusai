@@ -1,0 +1,19 @@
+id: embeddings_rag
+name: Busca Semântica & Embeddings
+description: Busca rápida de código, documentação e memórias por relevância usando semantic_search.
+category: general
+version: "1.0.0"
+priority: 76
+triggers:
+  - "embeddings"
+  - "busca semântica"
+  - "busca semantica"
+  - "buscar no projeto"
+  - "onde fica"
+  - "rag"
+  - "similaridade"
+required_tools:
+  - semantic_search
+  - search_files
+  - read_file
+  - search_memories

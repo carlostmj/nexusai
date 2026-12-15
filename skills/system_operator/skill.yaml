@@ -1,0 +1,37 @@
+id: system_operator
+name: Windows e PowerShell
+description: Diagnóstico de recursos, processos, diretórios e automação no Windows.
+category: system
+version: "2.0.0"
+priority: 75
+triggers:
+  - "powershell"
+  - "windows"
+  - "disco"
+  - "memória ram"
+  - "ram"
+  - "gpu"
+  - "processos"
+  - "porta tcp"
+  - "desktop"
+  - "área de trabalho"
+  - "downloads"
+  - "documentos"
+  - "computador"
+  - "cpu"
+  - "listar arquivos"
+  - "liste os arquivos"
+  - "listar pastas"
+  - "pasta do windows"
+  - "procure no pc"
+  - "pesquise no computador"
+  - "busque no disco"
+required_tools:
+  - search_files
+  - create_directory
+  - write_file
+  - edit_file
+  - execute_powershell
+  - get_datetime
+  - list_directory
+  - read_file

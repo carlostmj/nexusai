@@ -1,0 +1,28 @@
+id: windows_software
+name: Aplicativos e recursos do Windows
+description: Localiza, baixa, instala e verifica programas via WinGet e gerencia a ativação do Hyper-V.
+category: system
+version: "1.0.0"
+priority: 95
+triggers:
+  - instalar
+  - instale
+  - instala
+  - winget
+  - colocar no pc
+  - directx
+  - direct x
+  - anydesk
+  - chrome
+  - chorme
+  - sqlserver
+  - sql server
+  - vc++
+  - visual c++
+  - hyper v
+  - hyperv
+  - recurso do windows
+required_tools:
+  - windows_package
+  - hyper_v
+  - execute_powershell

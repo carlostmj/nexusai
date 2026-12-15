@@ -1,0 +1,20 @@
+id: git_workflow
+name: Git e revisão de mudanças
+description: Leitura de histórico, revisão de diferenças e organização de alterações locais.
+category: engineering
+version: "2.0.0"
+priority: 78
+triggers:
+  - "git"
+  - "git diff"
+  - "commit"
+  - "commits"
+  - "branch"
+  - "merge"
+  - "pull request"
+  - "revisar diff"
+  - "conflito de merge"
+required_tools:
+  - execute_powershell
+  - read_file
+  - search_files

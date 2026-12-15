@@ -1,0 +1,26 @@
+id: performance_engineer
+name: Desempenho e otimização
+description: Medição de latência, memória, consultas e gargalos de execução.
+category: engineering
+version: "2.0.0"
+priority: 78
+triggers:
+  - "otimizar"
+  - "otimize"
+  - "otimização"
+  - "otimizando"
+  - "performance"
+  - "desempenho"
+  - "lentidão"
+  - "muito lento"
+  - "vazamento de memória"
+  - "profiling"
+  - "benchmark"
+  - "gargalo"
+  - "reduzir latência"
+required_tools:
+  - read_file
+  - search_files
+  - execute_python
+  - execute_powershell
+  - edit_file

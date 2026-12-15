@@ -1,0 +1,24 @@
+id: research_assistant
+name: Pesquisa e fontes
+description: Pesquisa na internet, documentação e síntese baseada em evidências.
+category: research
+version: "2.0.0"
+priority: 70
+triggers:
+  - "pesquise"
+  - "pesquisar"
+  - "busque na web"
+  - "procure na internet"
+  - "pesquisa na web"
+  - "fontes confiáveis"
+  - "documentação oficial"
+  - "notícias"
+  - "novidades"
+  - "changelog"
+  - "última versão"
+  - "cotação"
+  - "web_search"
+  - "web_fetch"
+required_tools:
+  - web_search
+  - web_fetch

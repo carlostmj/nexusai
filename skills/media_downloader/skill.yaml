@@ -1,0 +1,33 @@
+id: media_downloader
+name: Download & Conversão de Mídia
+description: Baixa vídeos/músicas da web via yt-dlp (1 ou vários por vez) e converte áudios WAV para MP3 com ffmpeg.
+category: media
+version: "2.0.0"
+priority: 88
+triggers:
+  - "youtube"
+  - "yt-dlp"
+  - "baixa"
+  - "baixe"
+  - "baixar"
+  - "download"
+  - "música"
+  - "musica"
+  - "músicas"
+  - "musicas"
+  - "baixar vídeo"
+  - "baixar video"
+  - "baixa vídeo"
+  - "baixa video"
+  - "baixar música"
+  - "baixar musica"
+  - "baixa música"
+  - "baixa musica"
+  - "download mp3"
+  - "converter mp3"
+  - "wav para mp3"
+  - "converter áudio"
+  - "converter audio"
+required_tools:
+  - download_media
+  - convert_audio

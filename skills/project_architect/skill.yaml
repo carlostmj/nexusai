@@ -1,0 +1,28 @@
+id: project_architect
+name: Arquitetura de projetos
+description: Mapeamento de módulos, dependências, pontos de entrada e revisão de arquitetura.
+category: engineering
+version: "2.0.0"
+priority: 78
+triggers:
+  - "analise o projeto"
+  - "analise esse projeto"
+  - "analise este projeto"
+  - "analise o sistema"
+  - "analize o projeto"
+  - "arquitetura"
+  - "estrutura do projeto"
+  - "mapear projeto"
+  - "pesquise nos arquivos"
+  - "busque no projeto"
+  - "procure no código"
+  - "pesquise no repositório"
+  - "entender o projeto"
+  - "revisão de projeto"
+  - "refatoração"
+  - "refatore"
+  - "modularizar"
+required_tools:
+  - list_directory
+  - search_files
+  - read_file

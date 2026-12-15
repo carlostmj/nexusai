@@ -1,0 +1,26 @@
+id: sql_engineer
+name: SQL e modelagem de dados
+description: Esquemas, consultas, índices, migrações e integridade de dados.
+category: data
+version: "2.0.0"
+priority: 78
+triggers:
+  - "sql"
+  - "sqlite"
+  - "mysql"
+  - "postgresql"
+  - "postgres"
+  - "banco de dados"
+  - "consulta sql"
+  - "query sql"
+  - "join"
+  - "sqlalchemy"
+  - "migração de banco"
+  - "schema sql"
+  - "índices sql"
+required_tools:
+  - read_file
+  - search_files
+  - edit_file
+  - write_file
+  - execute_python

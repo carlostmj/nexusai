@@ -1,0 +1,17 @@
+id: model3d_designer
+name: Modelagem 3D
+description: Geração de malhas a partir de descrições ou imagens de referência.
+category: media
+version: "2.0.0"
+priority: 78
+triggers:
+  - "3d"
+  - "modelo 3d"
+  - "objeto 3d"
+  - "malha 3d"
+  - "mesh"
+  - "glb"
+  - "arquivo obj"
+  - "generate_3d"
+required_tools:
+  - generate_3d

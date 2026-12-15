@@ -1,0 +1,20 @@
+id: reverse_engineering
+name: Engenharia reversa de software
+description: Reconstrução de fluxos, regras de negócio e contratos a partir de código legado e exemplos.
+category: engineering
+version: "2.0.0"
+priority: 88
+triggers:
+  - "engenharia reversa"
+  - "engenharia inversa"
+  - "reverse engineering"
+  - "código legado"
+  - "sistema legado"
+  - "reconstruir a lógica"
+  - "mapear o fluxo"
+  - "entender código legado"
+  - "recuperar regras de negócio"
+required_tools:
+  - list_directory
+  - search_files
+  - read_file

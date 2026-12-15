@@ -1,0 +1,1 @@
+[SISTEMA] O pedido exige criação/execução real de arquivos ou projeto, não apenas exemplos em texto. Use `create_directory`, `write_file` e `execute_powershell` para criar os arquivos reais e concluir a tarefa antes de responder.

@@ -1,0 +1,24 @@
+id: data_analyst
+name: Análise de dados
+description: Limpeza de tabelas, estatísticas, planilhas e relatórios reproduzíveis.
+category: data
+version: "2.0.0"
+priority: 78
+triggers:
+  - "csv"
+  - "xlsx"
+  - "excel"
+  - "planilha"
+  - "planilhas"
+  - "análise de dados"
+  - "analise os dados"
+  - "pandas"
+  - "tabela dinâmica"
+  - "estatística"
+  - "parquet"
+  - "relatório de vendas"
+required_tools:
+  - read_file
+  - list_directory
+  - execute_python
+  - write_file

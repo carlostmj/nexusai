@@ -1,0 +1,20 @@
+id: skill_creator
+name: Criador de skills
+description: Criação de especialidades com instruções, gatilhos específicos e ferramentas disponíveis.
+category: meta
+version: "2.0.0"
+priority: 85
+triggers:
+  - "criar skill"
+  - "nova skill"
+  - "crie uma skill"
+  - "crie skills"
+  - "criar skills"
+  - "criar uma skill"
+  - "crie a skill"
+  - "nova especialidade"
+required_tools:
+  - create_skill
+  - list_skills
+  - search_tools
+  - search_skills

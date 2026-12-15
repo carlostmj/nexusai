@@ -1,0 +1,26 @@
+id: image_generator
+name: Geração de imagens
+description: Criação de imagens por texto com stable-diffusion.cpp.
+category: media
+version: "2.0.0"
+priority: 78
+triggers:
+  - "gerar imagem"
+  - "gerar uma imagem"
+  - "gere uma imagem"
+  - "gere imagem"
+  - "crie uma imagem"
+  - "criar imagem"
+  - "criar uma imagem"
+  - "desenhe uma imagem"
+  - "desenhe uma paisagem"
+  - "ilustração"
+  - "ilustrar"
+  - "wallpaper"
+  - "logotipo"
+  - "crie uma logo"
+  - "crie um logo"
+  - "gere uma foto"
+  - "generate_image"
+required_tools:
+  - generate_image

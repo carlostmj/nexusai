@@ -1,0 +1,37 @@
+id: web_ui_developer
+name: Interfaces web
+description: Interfaces responsivas, componentes e interações em HTML, React, CSS e TypeScript.
+category: frontend
+version: "2.0.0"
+priority: 78
+triggers:
+  - "html"
+  - "css"
+  - "javascript"
+  - "typescript"
+  - "react"
+  - "tsx"
+  - "jsx"
+  - "vue"
+  - "svelte"
+  - "tailwind"
+  - "frontend"
+  - "front end"
+  - "aplicativo web"
+  - "página web"
+  - "landing page"
+  - "interface"
+  - "dashboard"
+  - "layout"
+  - "usabilidade"
+  - "responsivo"
+  - "acessibilidade"
+  - "crie um site"
+  - "criar um site"
+required_tools:
+  - read_file
+  - edit_file
+  - write_file
+  - list_directory
+  - create_directory
+  - execute_powershell

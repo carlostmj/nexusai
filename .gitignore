@@ -1,0 +1,69 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Local runtime data, databases, logs, and generated artifacts
+backend/data/
+backend/logs/
+backend/.pytest_tmp/
+data/
+logs/
+workspace/
+scratch/
+artifacts/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.wav
+*.mp3
+*.mp4
+*.webm
+*.blend
+*.glb
+*.gltf
+*.stl
+
+# Downloaded model weights (multi-GB; obtain them from the model hub)
+/models/
+backend/app/ecosystem/**/models/
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.bin
+
+# Downloaded/bundled engine binaries
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+*.egg-info/
+
+# JavaScript / frontend build output
+node_modules/
+dist/
+.vite/
+
+# IDE and OS noise
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
