@@ -2104,6 +2104,7 @@ async def test_image_deadline_and_progress(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_vision_blocked_and_file_upload_saved(db_session, tmp_path, monkeypatch):
+    import base64
     import json
     from app.config import settings
 
@@ -2133,10 +2134,14 @@ async def test_vision_blocked_and_file_upload_saved(db_session, tmp_path, monkey
             db_session,
             session_id=sess.id,
             user_message="Extraia o PDF",
-            attachments=[{"name": "doc.pdf", "kind": "binary", "content": "data:application/pdf;base64,JVBERi0="}],
+            attachments=[
+                {"name": "doc.pdf", "kind": "binary", "content": "data:application/pdf;base64,JVBERi0="},
+                {"name": "voice.wav", "kind": "binary", "content": "data:audio/wav;base64," + base64.b64encode(b"RIFF\x04\x00\x00\x00WAVE").decode("ascii")},
+            ],
         )
     ]
     assert (tmp_path / "uploads" / "doc.pdf").is_file()
+    assert (tmp_path / "uploads" / "voice.wav").read_bytes() == b"RIFF\x04\x00\x00\x00WAVE"
 
 
 @pytest.mark.asyncio
@@ -2562,6 +2567,73 @@ async def test_read_only_mode_keeps_semantic_search_available(tmp_path, db_sessi
     assert any(event["event"] == "agent.completed" for event in events)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("audio_ok", [False, True])
+async def test_agent_uses_only_verified_audio_fx_result(tmp_path, db_session, monkeypatch, audio_ok):
+    class AudioToolProvider(BaseLLMProvider):
+        def __init__(self):
+            super().__init__(ProviderConfigContract(
+                id="audio-local", name="Local audio", provider_type=ProviderType.LLAMA_CPP,
+                base_url="http://127.0.0.1:8080", model_id="mock-local",
+            ))
+            self.calls = 0
+
+        async def healthcheck(self):
+            return ProviderStatus.ONLINE, {}
+
+        async def list_models(self):
+            return ["mock-local"]
+
+        async def chat_complete(self, messages, tools=None):
+            return {"content": ""}
+
+        async def chat_stream(self, messages, tools=None):
+            self.calls += 1
+            yield {"content": "[áudio processado](https://example.com/fake.wav)", "tool_calls": []}
+            yield {"content": "", "tool_calls": [{
+                "index": 0, "id": "missing-audio", "function": {
+                    "name": "apply_audio_fx",
+                    "arguments": json.dumps({"path": "missing.wav", "preset": "normalizar"}),
+                },
+            }]}
+
+    provider = AudioToolProvider()
+    monkeypatch.setattr("app.core.agent.runtime.build_provider_client", lambda _cfg: provider)
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path)
+    if audio_ok:
+        registered = registry.get("apply_audio_fx")
+        registry.register(
+            registered.definition,
+            lambda _args: {
+                "ok": True,
+                "artifact": "art_verified.wav",
+                "markdown": "[Áudio processado (art_verified.wav)](/api/v1/artifacts/session/art_verified.wav)",
+            },
+        )
+    runtime = AgentRuntime(tool_registry=registry, skill_registry=SkillRegistry())
+    session = SessionService().create_session(db_session, title="Falha de áudio")
+
+    events = [event async for event in runtime.run_stream(
+        db_session,
+        session_id=session.id,
+        user_message="Aplique normalização ao áudio WAV anexado com apply_audio_fx.",
+        provider_override=provider.config,
+        attachments=[{"name": "sample.wav", "kind": "binary", "content": "data:audio/wav;base64,UklGRgQAAABXQVZF"}],
+    )]
+    visible = "".join(event["data"].get("delta", "") for event in events if event["event"] == "message.updated")
+
+    assert provider.calls == 1
+    if audio_ok:
+        assert "art_verified.wav" in visible
+        assert "/api/v1/artifacts/session/art_verified.wav" in visible
+    else:
+        assert "Não consegui processar o áudio localmente" in visible
+        assert "Arquivo de áudio não encontrado" in visible
+    assert "example.com" not in visible
+    assert sum(event["event"] == "agent.tool_call" for event in events) == 1
+
+
 def test_web_disabled_recognizes_direct_no_internet_requests():
     from app.core.agent.runtime import AgentRuntime
 
@@ -2606,11 +2678,16 @@ def test_cli_attachments_match_web_payload_shape(tmp_path):
     image.write_bytes(b"png-data")
     note = tmp_path / "note.txt"
     note.write_text("conteudo", encoding="utf-8")
-    payload = load_attachments([str(image), str(note)])
-    assert payload == [
+    wav = tmp_path / "voice.wav"
+    wav_bytes = b"RIFF\x04\x00\x00\x00WAVE\x00sample"
+    wav.write_bytes(wav_bytes)
+    payload = load_attachments([str(image), str(note), str(wav)])
+    assert payload[:2] == [
         {"name": "sample.png", "kind": "image", "content": "data:image/png;base64," + base64.b64encode(b"png-data").decode()},
         {"name": "note.txt", "kind": "text", "content": "conteudo"},
     ]
+    assert payload[2]["name"] == "voice.wav" and payload[2]["kind"] == "binary"
+    assert base64.b64decode(payload[2]["content"].split(",", 1)[1]) == wav_bytes
 
 
 def test_cli_event_renderer_streams_text_immediately(capsys):
@@ -2889,6 +2966,51 @@ async def test_audio_engine_tts_generates_wav(tmp_path):
     assert art.mime_type in ("audio/mpeg", "audio/wav")
     assert art.size_bytes > 44
     assert Path(art.path).exists()
+
+
+@pytest.mark.asyncio
+async def test_audio_fx_wav_preserves_source_sample_rate(tmp_path, monkeypatch):
+    import wave
+    from app.ecosystem.audio import AudioEngineAdapter
+
+    source = tmp_path / "source.wav"
+    with wave.open(str(source), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16_000)
+        wav.writeframes(b"\x00\x00" * 160)
+
+    adapter = AudioEngineAdapter(models_dir=tmp_path / "models", artifacts_dir=tmp_path / "artifacts")
+    monkeypatch.setattr(adapter, "find_ffmpeg_binary", lambda: Path("ffmpeg"))
+    captured: dict[str, object] = {}
+
+    class FakeProcess:
+        returncode = 0
+
+        async def communicate(self):
+            with wave.open(str(captured["output"]), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(16_000)
+                wav.writeframes(b"\x00\x00" * 160)
+            return b"", b""
+
+    async def fake_exec(*args, **_kwargs):
+        captured["command"] = list(args)
+        captured["output"] = args[-1]
+        return FakeProcess()
+
+    monkeypatch.setattr("app.ecosystem.audio.asyncio.create_subprocess_exec", fake_exec)
+    result = await adapter.apply_audio_fx(
+        audio_path=source,
+        session_id="sample_rate_test",
+        preset="normalizar",
+        output_format="wav",
+    )
+
+    command = captured["command"]
+    assert command[command.index("-ar") + 1] == "16000"
+    assert result["artifact"].path.endswith(".wav")
 
 
 @pytest.mark.asyncio

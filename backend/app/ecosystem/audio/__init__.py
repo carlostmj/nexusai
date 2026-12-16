@@ -771,6 +771,18 @@ class AudioEngineAdapter(BaseEngineAdapter):
         cmd = [str(ffmpeg_bin), "-y", *trim_args, "-i", str(audio_path), "-af", ",".join(filters)]
         if fmt == "mp3":
             cmd.extend(["-codec:a", "libmp3lame", "-b:a", "192k"])
+        elif fmt == "wav" and audio_path.suffix.casefold() == ".wav":
+            # loudnorm may upsample to 192 kHz for true-peak analysis. Keep a WAV
+            # conversion at its source rate instead of silently inflating it.
+            try:
+                import wave
+
+                with wave.open(str(audio_path), "rb") as source_wav:
+                    source_rate = source_wav.getframerate()
+                if source_rate > 0:
+                    cmd.extend(["-ar", str(source_rate)])
+            except (OSError, EOFError, wave.Error):
+                pass
         cmd.append(str(out_path))
 
         proc = await asyncio.create_subprocess_exec(

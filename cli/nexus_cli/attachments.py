@@ -6,6 +6,13 @@ import base64
 import mimetypes
 from pathlib import Path
 
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+_BINARY_EXTENSIONS = {
+    ".pdf", ".docx", ".zip",
+    ".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".wma",
+    ".mp4", ".webm", ".mov", ".avi", ".mkv",
+}
+
 
 def load_attachments(paths: list[str] | None) -> list[dict[str, str]]:
     attachments: list[dict[str, str]] = []
@@ -14,12 +21,11 @@ def load_attachments(paths: list[str] | None) -> list[dict[str, str]]:
         if not path.is_file():
             raise ValueError(f"Anexo não é um arquivo: {path}")
         suffix = path.suffix.casefold()
-        if suffix in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}:
-            mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if suffix in _IMAGE_EXTENSIONS:
             content = "data:" + mime + ";base64," + base64.b64encode(path.read_bytes()).decode("ascii")
             kind = "image"
-        elif suffix in {".pdf", ".docx", ".zip"}:
-            mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        elif suffix in _BINARY_EXTENSIONS or mime.split("/", 1)[0] in {"audio", "video"}:
             content = "data:" + mime + ";base64," + base64.b64encode(path.read_bytes()).decode("ascii")
             kind = "binary"
         else:

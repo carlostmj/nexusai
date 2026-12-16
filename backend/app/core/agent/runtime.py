@@ -1771,10 +1771,22 @@ class AgentRuntime:
                     dest.write_bytes(base64.b64decode(b64_part))
                     rel_path = f"uploads/{raw_name}"
                     saved_attachments_meta.append({"name": att.get("name"), "kind": "file", "path": rel_path})
-                    att_notes.append(
-                        f"[Arquivo anexado salvo no workspace em: {rel_path}] "
-                        f"Use `execute_python` (ex.: pypdf/fitz/python) ou `execute_powershell` para extrair e analisar o conteúdo de `{rel_path}`."
-                    )
+                    suffix = Path(raw_name).suffix.casefold()
+                    if suffix in {".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".wma"}:
+                        att_notes.append(
+                            f"[Áudio anexado salvo no workspace: {rel_path}] "
+                            f"Use `apply_audio_fx` para processar ou `transcribe_audio` para transcrever `{rel_path}`."
+                        )
+                    elif suffix in {".mp4", ".webm", ".mov", ".avi", ".mkv"}:
+                        att_notes.append(
+                            f"[Vídeo anexado salvo no workspace: {rel_path}] "
+                            "Preserve o arquivo binário ao processá-lo localmente."
+                        )
+                    else:
+                        att_notes.append(
+                            f"[Arquivo anexado salvo no workspace em: {rel_path}] "
+                            f"Use `execute_python` (ex.: pypdf/fitz/python) ou `execute_powershell` para extrair e analisar o conteúdo de `{rel_path}`."
+                        )
                 else:
                     dest = uploads_dir / raw_name
                     dest.write_text(content, encoding="utf-8", errors="replace")
@@ -1833,6 +1845,16 @@ class AgentRuntime:
             and re.search(
                 r"\b(?:calcul\w*|soma|somar|total\w*|media|receita\w*|venda\w*|estatistic\w*|"
                 r"maior|menor|percent\w*|agrup\w*|compar\w*|average|sum|revenue|profit|highest|lowest)\b",
+                normalize(user_message),
+            )
+        )
+        audio_fx_request = bool(
+            any(skill.id == "audio_fx_vad" for skill in active_skills)
+            and any(Path(str(att.get("name") or "")).suffix.casefold() in {
+                ".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".wma",
+            } for att in attachments or [])
+            and re.search(
+                r"\b(?:normaliz\w*|efeitos?|eco|radio|grave|agudo|limpar|processar audio)\b",
                 normalize(user_message),
             )
         )
@@ -2342,8 +2364,9 @@ class AgentRuntime:
                         ) and not any(
                             item.get("name") == "analyze_csv" and not item.get("ok") for item in turn_tool_trace
                         )
+                        audio_fx_result_pending = audio_fx_request and media_reply is None
                         if (not holding_fallback_candidate and not required_calculation and not hold_project_response
-                                and not csv_preanalysis_pending):
+                                and not csv_preanalysis_pending and not audio_fx_result_pending):
                             emitted_text += delta_text
                             yield {
                                 "event": EventType.MESSAGE_UPDATED.value,
@@ -2432,7 +2455,7 @@ class AgentRuntime:
                     else:
                         cleaned_text = full_text
                         remaining_text = full_text[len(emitted_text):]
-                    if remaining_text and not required_calculation:
+                    if remaining_text and not required_calculation and not (audio_fx_request and media_reply is None):
                         yield {
                             "event": EventType.MESSAGE_UPDATED.value,
                             "data": {"delta": remaining_text, "iteration": iteration},
@@ -3364,6 +3387,14 @@ class AgentRuntime:
                     media_reply = result.get("markdown") if result.get("artifact") else None
                     if not media_reply:
                         media_reply = "Falha ao gerar o arquivo. " + (exec_res.error or "Nenhum arquivo foi produzido.")
+                    force_final_answer = True
+                elif t_name == "apply_audio_fx":
+                    result = exec_res.output if exec_res.ok and isinstance(exec_res.output, dict) else {}
+                    media_reply = result.get("markdown") if result.get("artifact") else None
+                    if not media_reply:
+                        media_reply = "Não consegui processar o áudio localmente. " + str(
+                            exec_res.error or "A ferramenta não retornou um artefato válido."
+                        )[:500]
                     force_final_answer = True
                 elif t_name == "analyze_csv" and not exec_res.ok:
                     detail = str(exec_res.error or (exec_res.output or {}).get("error") or "erro desconhecido")[:300]

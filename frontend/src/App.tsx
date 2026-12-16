@@ -977,7 +977,10 @@ export default function App() {
         file.name.toLowerCase().endsWith(".pdf") ||
         file.name.toLowerCase().endsWith(".docx") ||
         file.name.toLowerCase().endsWith(".zip") ||
-        file.type === "application/pdf"
+        file.name.toLowerCase().match(/\.(wav|mp3|flac|ogg|opus|m4a|aac|wma|mp4|webm|mov|avi|mkv)$/) ||
+        file.type === "application/pdf" ||
+        file.type.startsWith("audio/") ||
+        file.type.startsWith("video/")
       ) {
         const b64 = await new Promise<string>((res) => {
           const reader = new FileReader();
@@ -1975,7 +1978,7 @@ export default function App() {
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept="image/*,.pdf,.txt,.md,.py,.js,.ts,.tsx,.json,.csv,.log,.yaml,.yml,.php,.sql,.html,.css,.xml"
+                accept="image/*,audio/*,video/*,.pdf,.txt,.md,.py,.js,.ts,.tsx,.json,.csv,.log,.yaml,.yml,.php,.sql,.html,.css,.xml,.wav,.mp3,.flac,.ogg,.opus,.m4a,.aac,.wma,.mp4,.webm,.mov,.avi,.mkv"
                 className="hidden"
                 onChange={(e) => {
                   handleFilesSelected(e.target.files);
