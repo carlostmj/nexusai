@@ -132,9 +132,15 @@ def _media_search_query(message: str) -> str:
     query = re.sub(r"\b(?:sem|exceto|menos)\s+(?:baixar|repetir|incluir).*$", "", query, flags=re.IGNORECASE)
     query = re.sub(r"\b(?:que|as?)\s+(?:eu\s+)?ja\s+(?:baixei|tenho).*$", "", query, flags=re.IGNORECASE)
     query = re.sub(r"\s+", " ", query).strip(" ,.;!?\t\r\n")
+    query = re.sub(
+        r"^(?:\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s+"
+        r"(?:novas?\s+)?(?:m[u\u00fa]sicas?|faixas?|can[c\u00e7][o\u00f5]es?|v[i\u00ed]deos?)\b",
+        "", query, flags=re.IGNORECASE,
+    )
+    query = query.lstrip()
     for _ in range(2):
         query = re.sub(
-            r"^(?:(?:mais|novas?|outras?|algumas?)\s+)*(?:m[uú]sicas?|faixas?|can[cç][oõ]es?|[aá]udios?)\s+",
+            r"^(?:(?:mais|novas?|outras?|algumas?)\s+)*(?:m[u\u00fa]sicas?|faixas?|can[c\u00e7][o\u00f5]es?|[a\u00e1]udios?|v[i\u00ed]deos?)\s+",
             "", query, flags=re.IGNORECASE,
         )
     query = re.sub(r"^(?:mais|novas?|outras?|algumas?)\s+", "", query, flags=re.IGNORECASE)
@@ -142,6 +148,24 @@ def _media_search_query(message: str) -> str:
     # the media words have been removed ("musicas do Natanzinho" -> "do Natanzinho").
     query = re.sub(r"^(?:d[oa]s?|n[oa]s?)\s+", "", query, flags=re.IGNORECASE)
     return query[:200]
+
+
+def _media_search_limit(message: str) -> int:
+    """Use the requested count, bounded by the plugin's cap; otherwise use its documented default."""
+    amounts = {
+        "um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4,
+        "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10,
+    }
+    match = re.search(
+        r"\b(\d{1,2}|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s+"
+        r"(?:novas?\s+)?(?:m[u\u00fa]sicas?|faixas?|can[c\u00e7][o\u00f5]es?|v[i\u00ed]deos?)\b",
+        normalize(message or ""),
+    )
+    if not match:
+        return 3
+    raw = match.group(1)
+    amount = int(raw) if raw.isdigit() else amounts[raw]
+    return max(1, min(amount, 5))
 
 
 def _normalize_media_download_arguments(tool_name: str, arguments: Any, user_message: str) -> Any:
@@ -163,7 +187,7 @@ def _normalize_media_download_arguments(tool_name: str, arguments: Any, user_mes
     # artist/title with a made-up search phrase as well as inventing a video ID.
     requested_query = _media_search_query(user_message)
     normalized["query"] = requested_query or str(normalized.get("query") or "").strip()
-    normalized.setdefault("limit", 3)
+    normalized["limit"] = _media_search_limit(user_message)
     return normalized
 
 

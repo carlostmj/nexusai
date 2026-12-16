@@ -10,6 +10,7 @@ from app.plugins.system.nexus_tube import plugin as nexus_tube
 from app.plugins.system.nexus_tube.plugin import _validate_youtube_url
 from app.core.agent.runtime import (
     _media_download_reply,
+    _media_search_limit,
     _media_search_query,
     _normalize_media_download_arguments,
 )
@@ -53,6 +54,12 @@ def test_media_download_request_extracts_search_terms_instead_of_a_guessed_url()
         message,
     )
     assert hallucinated_search == {"query": "natanzinho", "limit": 3}
+    model_chosen_limit = _normalize_media_download_arguments(
+        "plugin_nexus_tube_download_youtube_audio",
+        {"query": "Natanzinho", "limit": 5},
+        message,
+    )
+    assert model_chosen_limit == {"query": "natanzinho", "limit": 3}
 
     explicit = {"url": "https://music.youtube.com/watch?v=validID12345"}
     assert _normalize_media_download_arguments(
@@ -60,6 +67,14 @@ def test_media_download_request_extracts_search_terms_instead_of_a_guessed_url()
         explicit,
         "baixe este link https://music.youtube.com/watch?v=validID12345",
     ) is explicit
+
+
+def test_media_download_uses_default_count_and_respects_explicit_quantity():
+    assert _media_search_limit("baixe mais músicas do Natanzinho") == 3
+    assert _media_search_limit("baixe duas músicas do Natanzinho") == 2
+    assert _media_search_limit("baixe 8 músicas do Natanzinho") == 5
+    assert _media_search_limit("baixe cinco músicas") == 5
+    assert _media_search_query("baixe duas músicas do Natanzinho") == "Natanzinho"
 
 
 def test_media_download_reply_uses_verified_plugin_result_without_claiming_failure_as_success():

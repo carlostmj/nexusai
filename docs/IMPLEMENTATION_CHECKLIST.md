@@ -58,3 +58,9 @@ Referência: [arquitetura atual do NexusAI](./NEXUSAI_ECOSYSTEM_ARCHITECTURE.md)
 - [x] Adapter de Vídeo (`engine/video/__init__.py`) + tool `generate_video` + player `<video>` inline no chat
 - [x] `WorkflowEngine` (`engine/core/workflows.py` + `/api/v1/ecosystem/workflows/run`) encadeando `ArtifactContract` entre etapas
 - [x] Visualizador/executor de pipeline multi-etapa na aba **Workflows** (`/settings/workflows`)
+
+## Validações locais recentes
+- [x] CLI interativa com Qwen local: chamada de ferramenta `calculate` conferida ao vivo (`43 × 17 = 731`)
+- [x] Fluxo do agente para NexusTube: ID de vídeo alucinado convertido em pesquisa por artista; plugin simulado, sem rede nem download, e resposta limitada ao resultado verificado
+- [x] Quantidade NexusTube aplicada deterministicamente: três por padrão, quantidade explícita respeitada e teto de cinco; Qwen local e handler simulado confirmaram `query=Natanzinho, limit=3`
+- [x] Consulta de URL em Web SSE e CLI com Qwen local: `web_fetch` executado e fonte oficial exposta nos dois clientes

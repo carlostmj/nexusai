@@ -2634,6 +2634,82 @@ async def test_agent_uses_only_verified_audio_fx_result(tmp_path, db_session, mo
     assert sum(event["event"] == "agent.tool_call" for event in events) == 1
 
 
+@pytest.mark.asyncio
+async def test_agent_replaces_hallucinated_youtube_id_with_search_and_verified_result(
+    tmp_path, db_session, monkeypatch,
+):
+    class YoutubeProvider(BaseLLMProvider):
+        def __init__(self):
+            super().__init__(ProviderConfigContract(
+                id="youtube-local", name="Local YouTube test", provider_type=ProviderType.LLAMA_CPP,
+                base_url="http://127.0.0.1:8080", model_id="mock-local",
+            ))
+            self.calls = 0
+
+        async def healthcheck(self):
+            return ProviderStatus.ONLINE, {}
+
+        async def list_models(self):
+            return ["mock-local"]
+
+        async def chat_complete(self, messages, tools=None):
+            return {"content": ""}
+
+        async def chat_stream(self, messages, tools=None):
+            self.calls += 1
+            yield {"content": "", "tool_calls": [{
+                "index": 0,
+                "id": "guessed-youtube-url",
+                "function": {
+                    "name": "plugin_nexus_tube_download_youtube_audio",
+                    "arguments": json.dumps({"url": "https://youtube.com/watch?v=madeUp12345"}),
+                },
+            }]}
+
+    from app.plugins.manager import PluginManager
+
+    registry = ToolRegistry()
+    PluginManager(
+        registry=registry,
+        system_dir=Path(__file__).resolve().parents[1] / "app" / "plugins" / "system",
+        developer_dir=tmp_path / "plugins",
+        state_path=tmp_path / "plugin-state.json",
+    )
+    captured = {}
+
+    def fake_download(args):
+        captured.update(args)
+        return {
+            "ok": True,
+            "downloaded": [{
+                "markdown": "[Música baixada: Faixa validada](/api/v1/gallery/library/music/faixa.mp3)",
+            }],
+            "note": "1 arquivo novo salvo na Galeria.",
+        }
+
+    registry.get("plugin_nexus_tube_download_youtube_audio").handler = fake_download
+    provider = YoutubeProvider()
+    monkeypatch.setattr("app.core.agent.runtime.build_provider_client", lambda _cfg: provider)
+    runtime = AgentRuntime(tool_registry=registry, skill_registry=SkillRegistry())
+    session = SessionService().create_session(db_session, title="Pesquisa de música local")
+    events = [event async for event in runtime.run_stream(
+        db_session,
+        session_id=session.id,
+        user_message="Baixe mais músicas do Natanzinho, sem repetir as que já baixei.",
+        provider_override=provider.config,
+        manual_skills=["media_downloader"],
+    )]
+
+    visible = "".join(event["data"].get("delta", "") for event in events if event["event"] == "message.updated")
+    tool_call = next(event["data"] for event in events if event["event"] == "agent.tool_call")
+    assert provider.calls == 1
+    assert captured == {"query": "Natanzinho", "limit": 3}
+    assert json.loads(tool_call["arguments"]) == captured
+    assert "madeUp12345" not in visible
+    assert "Faixa validada" in visible
+    assert "faixa.mp3" in visible
+
+
 def test_web_disabled_recognizes_direct_no_internet_requests():
     from app.core.agent.runtime import AgentRuntime
 
