@@ -2704,6 +2704,29 @@ def test_cli_event_renderer_streams_text_immediately(capsys):
     assert renderer.finish() == ("ao vivo", False)
 
 
+def test_cli_event_renderer_displays_verified_research_sources(capsys):
+    cli_dir = Path(__file__).resolve().parents[2] / "cli"
+    if str(cli_dir) not in sys.path:
+        sys.path.insert(0, str(cli_dir))
+    from nexus_cli.output import EventRenderer
+
+    renderer = EventRenderer(trace=False)
+    renderer.consume({
+        "event": "agent.completed",
+        "data": {"sources": [
+            {"title": "Documentação Python CSV", "url": "https://docs.python.org/3/library/csv.html"},
+            {"title": "Duplicada", "url": "https://docs.python.org/3/library/csv.html"},
+            {"title": "Inválida", "url": "javascript:alert(1)"},
+        ]},
+    })
+
+    output = capsys.readouterr().out
+    assert "Fontes consultadas:" in output
+    assert "Documentação Python CSV: https://docs.python.org/3/library/csv.html" in output
+    assert "Duplicada" not in output
+    assert "javascript:" not in output
+
+
 @pytest.mark.asyncio
 async def test_run_manager_forwards_shared_options(monkeypatch):
     from contextlib import nullcontext

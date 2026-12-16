@@ -45,6 +45,7 @@ Referência: [arquitetura atual do NexusAI](./NEXUSAI_ECOSYSTEM_ARCHITECTURE.md)
 - [x] Tools `transcribe_audio` e `text_to_speech` + player `<audio>`/`<video>` inline no chat (`MarkdownView.tsx`)
 - [x] Anexos de áudio preservam bytes binários na Web e CLI; processamento Audio FX validado com Qwen local e WAV de saída verificado, incluindo preservação da taxa de amostragem da entrada
 - [x] Respostas de Audio FX só exibem o link de artefato retornado pela ferramenta; links especulativos do modelo ficam retidos
+- [x] Fontes retornadas por pesquisa aparecem no chat Web e na CLI; consulta real a `web_fetch` validada em ambos com Qwen local
 
 ## Etapa 5 — Engine 3D (`text-to-3d` / `image-to-3d`) & Viewer Interativo
 **Objetivo:** Gerar e visualizar objetos 3D (`.glb`, `.gltf`, `.obj`) direto no navegador.
