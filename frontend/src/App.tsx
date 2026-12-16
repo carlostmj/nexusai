@@ -10,18 +10,14 @@ import {
   ChevronRight,
   Copy,
   Cpu,
-  Database,
   ExternalLink,
-  Eye,
   FileText,
   Film,
   Globe,
   Image as ImageIcon,
-  Languages,
   Layers,
   MessageSquare,
   Moon,
-  Music,
   PanelLeft,
   PanelRight,
   Pencil,
@@ -34,7 +30,6 @@ import {
   Square,
   Sun,
   Trash2,
-  Volume2,
   Wrench,
   X,
 } from "lucide-react";
@@ -336,21 +331,10 @@ export default function App() {
   const [switchingModel, setSwitchingModel] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [chatModelSource, setChatModelSource] = useState<ChatModelSource>("local");
-  const [showAllProviderModels, setShowAllProviderModels] = useState(
-    () => localStorage.getItem("nexus_show_all_provider_models") === "true"
-  );
-  useEffect(() => {
-    const onFilter = (e: Event) => {
-      const detail = (e as CustomEvent<boolean>).detail;
-      setShowAllProviderModels(Boolean(detail));
-    };
-    window.addEventListener("nexus-provider-filter-changed", onFilter);
-    return () => window.removeEventListener("nexus-provider-filter-changed", onFilter);
-  }, []);
   const [renamingModelAlias, setRenamingModelAlias] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [pickerError, setPickerError] = useState("");
-  const [savingPreference, setSavingPreference] = useState(false);
+  const [modelSearchQuery, setModelSearchQuery] = useState("");
   const [liveModeOpen, setLiveModeOpen] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -360,13 +344,6 @@ export default function App() {
   const [notifDownloads, setNotifDownloads] = useState<
     Array<{ id: string; filename: string; percent: number; status: string; error?: string | null }>
   >([]);
-  const [modelPickerTab, setModelPickerTab] = useState<
-    "chat" | "vision" | "voice" | "audio_fx" | "image" | "3d" | "video" | "embeddings" | "nlp"
-  >("chat");
-  const [ecosystemCaps, setEcosystemCaps] = useState<
-    Array<{ id: string; name: string; adapter: string; subtitle: string; capabilities: string[]; execution: string[]; installed: boolean }>
-  >([]);
-  const [ecosystemPrefs, setEcosystemPrefs] = useState<Record<string, string | null>>({});
   const modelPickerRef = useRef<HTMLDivElement | null>(null);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const messagesCacheRef = useRef<Record<string, ChatMessage[]>>({});
@@ -418,6 +395,8 @@ export default function App() {
   const activeModelMatch = localModels.find((m) => m.alias === activeProvider?.model_id);
   const activeDisplayName = activeModelMatch?.display_name || activeProvider?.model_id || "NexusAI";
   const supportsThinking = true;
+  const localProviderAvailable = providers.some((provider) => providerModelSource(provider) === "local");
+  const cloudProviderAvailable = providers.some((provider) => providerModelSource(provider) === "cloud");
   const supportsVision = Boolean(
     activeModelMatch?.supports_vision ||
       activeProvider?.supports_vision ||
@@ -440,12 +419,7 @@ export default function App() {
     if (!modelPickerOpen) return;
     let closed = false;
     setPickerError("");
-    api.ecosystemCapabilities().then((r) => {
-      if (!closed) setEcosystemCaps(r.models || []);
-    }).catch(() => { if (!closed) setPickerError("Falha ao carregar os modelos."); });
-    api.getEcosystemPreferences().then((r) => {
-      if (!closed) setEcosystemPrefs(r.preferences || {});
-    }).catch(() => { if (!closed) setPickerError("Falha ao carregar as preferências."); });
+    setModelSearchQuery("");
     const onDown = (e: MouseEvent) => {
       if (modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
         setModelPickerOpen(false);
@@ -544,23 +518,31 @@ export default function App() {
   };
 
   const handleChatModelSource = async (source: ChatModelSource) => {
-    setChatModelSource(source);
     const candidates = providers.filter((provider) => providerModelSource(provider) === source);
     const target = candidates.find((provider) => provider.id === activeProvider?.id) ||
       (source === "cloud"
         ? candidates.find((provider) => /ynix/i.test(`${provider.id} ${provider.name}`)) || candidates[0]
         : candidates.find((provider) => provider.provider_type === "llama_cpp") || candidates[0]);
-    if (!target || target.id === activeProvider?.id) return;
+    if (!target) {
+      setPickerError(source === "local" ? "Nenhum provedor local está configurado." : "Nenhum provedor de nuvem está configurado.");
+      return;
+    }
+    if (target.id === activeProvider?.id) {
+      setChatModelSource(source);
+      setPickerError("");
+      return;
+    }
 
     setSwitchingModel(true);
     setPickerError("");
-    setLocalModels([]);
     try {
       // This only changes the active provider and fetches its model catalog.
       // It does not submit a prompt or run a model completion.
       const updated = await api.selectModel(target.id, undefined, false);
       setActiveProvider(updated);
       setOnline(updated.status === "online");
+      setChatModelSource(providerModelSource(updated));
+      setLocalModels([]);
       const key = JSON.stringify([updated.id, updated.model_id, updated.status]);
       lastCatalog.current = { key, time: Date.now() };
       const catalog = await api.discoverModels(updated.id);
@@ -574,8 +556,6 @@ export default function App() {
 
   const refreshResourceCatalog = async () => {
     await loadMetadata();
-    const result = await api.ecosystemCapabilities().catch(() => null);
-    if (result) setEcosystemCaps(result.models || []);
   };
 
   const navigate = (path: string) => {
@@ -1491,475 +1471,163 @@ export default function App() {
               </div>
             )}
             <div ref={modelPickerRef} className="relative">
-            {modelPickerOpen && (() => {
-              const mediaFamilies = new Set(["image", "audio-tts", "audio-stt", "video", "embedding"]);
-              // Media capabilities are independent of the active chat provider. In
-              // particular, keep local engines and explicitly opted-in Ynix images visible.
-              const ecoSource = ecosystemCaps;
-              const chatModels = localModels.filter(
-                (m) =>
-                  !m.filename.toLowerCase().includes("mmproj") &&
-                  !mediaFamilies.has((m.family || "").toLowerCase())
-              );
-              const toEcoRemote = (m: (typeof localModels)[number], cap: string) => ({
-                id: m.alias,
-                name: m.display_name || m.alias,
-                adapter: activeProvider?.id || "remote",
-                subtitle: `${m.context_window ? Math.round(m.context_window / 1000) + "k ctx · " : ""}${activeProvider?.name || "Remoto"}`,
-                capabilities: [cap],
-                execution: ["remote"],
-                installed: true,
-                isRemote: true,
-              });
-              const voiceModels = ecoSource.filter(
-                (m) => m.capabilities.includes("text-to-speech") || m.capabilities.includes("speech-to-text")
-              );
-              const imageModels = ecoSource.filter((m) => m.capabilities.includes("text-to-image"));
-              const visionCapabilities = ecoSource.filter((m) =>
-                  m.capabilities.some((c) =>
-                    ["image-text-to-text", "image-to-text", "document-qa", "object-detection", "image-segmentation", "depth-estimation"].includes(c)
-                  )
-                );
-              const modelIdentity = (id: string) =>
-                id.trim().toLowerCase().replace(/[-_.](?:iq|q)\d+(?:[_-][a-z0-9]+)*$/i, "");
-              const visionModelIds = new Set(visionCapabilities.map((m) => modelIdentity(m.id)));
-              const visionModels = [
-                ...visionCapabilities,
-                ...localModels
-                  .filter(
-                    (m) =>
-                      m.supports_vision &&
-                      !mediaFamilies.has((m.family || "").toLowerCase()) &&
-                      !visionModelIds.has(modelIdentity(m.alias))
-                  )
-                  .map((m) => toEcoRemote(m, "image-text-to-text")),
-              ];
-              const audioFxModels = ecoSource.filter((m) =>
-                m.capabilities.some((c) => ["text-to-audio", "audio-to-audio"].includes(c))
-              );
-              const embeddingModels = ecoSource.filter((m) =>
-                m.capabilities.some((c) => ["feature-extraction", "sentence-similarity", "text-ranking"].includes(c))
-              );
-              const nlpModels = ecoSource.filter((m) =>
-                m.capabilities.some((c) => ["translation", "summarization", "text-classification"].includes(c))
-              );
-              const model3dList = ecoSource.filter(
-                (m) => m.capabilities.includes("text-to-3d") || m.capabilities.includes("image-to-3d")
-              );
-              const videoModels = ecoSource.filter(
-                (m) => m.capabilities.includes("text-to-video") || m.capabilities.includes("image-to-video")
-              );
-
-              const tabs: Array<{
-                id: "chat" | "vision" | "voice" | "audio_fx" | "image" | "3d" | "video" | "embeddings" | "nlp";
-                label: string;
-                icon: React.ReactNode;
-                count: number;
-              }> = [
-                { id: "chat", label: "Chat", icon: <MessageSquare className="h-3.5 w-3.5" />, count: chatModels.length },
-                { id: "vision", label: "Visão", icon: <Eye className="h-3.5 w-3.5" />, count: visionModels.length },
-                { id: "voice", label: "Voz", icon: <Volume2 className="h-3.5 w-3.5" />, count: voiceModels.length },
-                { id: "audio_fx", label: "Áudio FX", icon: <Music className="h-3.5 w-3.5" />, count: audioFxModels.length },
-                { id: "image", label: "Imagem", icon: <ImageIcon className="h-3.5 w-3.5" />, count: imageModels.length },
-                { id: "3d", label: "3D", icon: <Box className="h-3.5 w-3.5" />, count: model3dList.length },
-                { id: "video", label: "Vídeo", icon: <Film className="h-3.5 w-3.5" />, count: videoModels.length },
-                { id: "embeddings", label: "Embed", icon: <Database className="h-3.5 w-3.5" />, count: embeddingModels.length },
-                { id: "nlp", label: "NLP", icon: <Languages className="h-3.5 w-3.5" />, count: nlpModels.length },
-              ];
-
-              const showThinking = modelPickerTab === "chat" && supportsThinking;
-              const localProviderAvailable = providers.some((provider) => providerModelSource(provider) === "local");
-              const cloudProviderAvailable = providers.some((provider) => providerModelSource(provider) === "cloud");
-
-              const renderEmpty = (emptyLabel: string) => (
-                    <div className="flex flex-col items-start gap-2 rounded-lg border border-white/[0.07] bg-white/[0.02] p-2.5 text-[11px] text-zinc-400">
-                      <span>{emptyLabel}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModelPickerOpen(false);
-                          openSettings("hub");
-                        }}
-                        className="rounded-md bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/25"
-                      >
-                        Abrir Model Hub
-                      </button>
-                    </div>
-              );
-
-              const renderEcosystemList = (
-                items: typeof ecosystemCaps,
-                prefKey: "voice" | "image" | "model3d" | "video" | "vision" | "embeddings" | "audio_fx" | "nlp",
-                emptyLabel: string
-              ) => {
-                if (!items.length) return renderEmpty(emptyLabel);
-                const currentPref = ecosystemPrefs[prefKey];
-                const defaultModelId =
-                  prefKey === "voice"
-                    ? items.find((item) => item.capabilities.includes("text-to-speech"))?.id
-                    : prefKey === "image"
-                      ? items.find((item) => item.adapter !== "ynix_cloud" && !item.execution.includes("remote"))?.id
-                      : items.find((item) => !item.execution.includes("remote"))?.id || items[0]?.id;
-                return items.map((m) => {
-                  const isTTS = m.capabilities.includes("text-to-speech");
-                  const isSelectable = prefKey !== "voice" || isTTS;
-                  const isActivePref = isSelectable && (currentPref ? currentPref === m.id : m.id === defaultModelId);
-                  const isProviderModel = Boolean((m as { isRemote?: boolean }).isRemote);
-                  const origin = m.adapter === "ynix_cloud"
-                    ? "NUVEM"
-                    : isProviderModel
-                      ? "PROVEDOR"
-                      : m.execution.includes("remote")
-                        ? "ENDPOINT"
-                        : "LOCAL";
-                  const originClass = origin === "NUVEM"
-                    ? "bg-sky-500/15 text-sky-300"
-                    : origin === "LOCAL"
-                      ? "bg-emerald-500/10 text-emerald-300"
-                      : "bg-white/[0.07] text-zinc-400";
-                  if (renamingModelAlias === m.id) {
-                    return (
-                      <form
-                        key={m.id}
-                        onSubmit={async (e) => {
-                          e.preventDefault();
-                          await api.renameModel(m.id, renameDraft);
-                          setRenamingModelAlias(null);
-                          const r = await api.ecosystemCapabilities().catch(() => null);
-                          if (r) setEcosystemCaps(r.models || []);
-                        }}
-                        className="flex h-[27px] items-center gap-1 rounded-md bg-white/10 px-2"
-                      >
-                        <input
-                          autoFocus
-                          value={renameDraft}
-                          onChange={(e) => setRenameDraft(e.target.value)}
-                          placeholder={m.id}
-                          className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-zinc-500"
-                        />
-                        <button
-                          type="submit"
-                          className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-emerald-500"
-                        >
-                          OK
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRenamingModelAlias(null)}
-                          className="rounded p-0.5 text-zinc-400 hover:text-white"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </form>
-                    );
-                  }
-                  return (
-                    <div
-                      key={m.id}
-                      className={`group flex h-[27px] w-full items-center justify-between gap-1 rounded-md px-2 text-left text-xs transition-colors ${
-                        isActivePref
-                          ? "bg-white/10 text-white"
-                          : isSelectable
-                            ? "text-zinc-300 hover:bg-white/5"
-                            : "text-zinc-400"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        disabled={!isSelectable || savingPreference}
-                        aria-pressed={isActivePref}
-                        title={[m.name, m.subtitle].filter(Boolean).join(" · ")}
-                        onClick={async () => {
-                          if (!isSelectable || savingPreference) return;
-                          setSavingPreference(true);
-                          setPickerError("");
-                          try {
-                            const isRemoteEco = Boolean((m as { isRemote?: boolean }).isRemote);
-                            if (isRemoteEco && prefKey === "vision" && activeProvider) {
-                              setSwitchingModel(true);
-                              setModelPickerOpen(false);
-                              try {
-                                const updated = await api.selectModel(activeProvider.id, m.id, true);
-                                setActiveProvider(updated);
-                                setOnline(true);
-                                await loadMetadata();
-                              } finally {
-                                setSwitchingModel(false);
-                              }
-                              return;
-                            }
-                            const res = await api.setEcosystemPreference(prefKey, m.id);
-                            setEcosystemPrefs(res.preferences || {});
-                            if (prefKey === "voice") {
-                              localStorage.setItem("nexus_live_voice", m.id);
-                            }
-                          } catch {
-                            setPickerError("Não foi possível salvar a preferência.");
-                          } finally {
-                            setSavingPreference(false);
-                          }
-                        }}
-                        className="min-w-0 flex-1 text-left"
-                      >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-medium">{m.name}</span>
-                          <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-medium ${originClass}`}>
-                            {origin}
-                          </span>
-                        </div>
-                      </button>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRenamingModelAlias(m.id);
-                            setRenameDraft(m.name);
-                          }}
-                          className="rounded p-0.5 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-zinc-200 group-hover:opacity-100"
-                          title="Personalizar nome do modelo"
-                        >
-                          <Pencil className="h-3 w-3" />
-                        </button>
-                        {isActivePref && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
-                      </div>
-                    </div>
-                  );
-                });
-              };
-
-              return (
+            {modelPickerOpen && (
               <div
                 id="model-picker"
                 role="group"
-                aria-label="Seleção de modelos"
-                className={`absolute right-0 z-30 flex h-[min(256px,55dvh)] w-[400px] max-w-full gap-2 rounded-xl border border-white/10 bg-[#121212] p-2 shadow-2xl ${
+                aria-label="Seleção de modelo de conversa"
+                className={`absolute right-0 z-30 flex max-h-[min(420px,65dvh)] w-[min(420px,calc(100vw-24px))] flex-col rounded-xl border border-white/10 bg-[#121212] p-2 shadow-2xl ${
                   messages.length === 0 ? "top-full mt-2" : "bottom-full mb-2"
                 }`}
               >
-                {/* Coluna 1: Tipos de Modelos */}
-                <div className="w-[100px] shrink-0 overflow-y-auto border-r border-white/10 pr-1.5">
-                  <div className="flex h-6 items-center px-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
-                    Tipos
+                <div className="flex h-7 shrink-0 items-center justify-between px-1.5">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">Modelo de conversa</div>
+                    <div className="truncate text-[10px] text-zinc-400">{activeProvider?.name || "Selecione um provedor"}</div>
                   </div>
-                  <div className="space-y-0.5">
-                    {tabs.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        aria-pressed={modelPickerTab === t.id}
-                        onClick={() => setModelPickerTab(t.id)}
-                        className={`flex h-8 w-full items-center justify-between rounded-md px-1.5 text-left text-xs transition-colors ${
-                          modelPickerTab === t.id
-                            ? "bg-emerald-500/10 font-medium text-emerald-400"
-                            : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-1.5 truncate">
-                          {t.icon}
-                          <span>{t.label}</span>
-                        </span>
-                        <span className="text-[10px] tabular-nums opacity-75">{t.count}</span>
-                      </button>
-                    ))}
-                  </div>
+                  {activeProvider && (
+                    <button
+                      type="button"
+                      disabled={switchingModel}
+                      onClick={handleTogglePower}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+                        online ? "text-red-400 hover:bg-red-500/10" : "text-emerald-400 hover:bg-emerald-500/10"
+                      } disabled:opacity-50`}
+                    >
+                      <Power className="h-2.5 w-2.5" />
+                      <span>{switchingModel ? "Aguarde" : online ? "Desligar" : "Ligar"}</span>
+                    </button>
+                  )}
                 </div>
 
-                {/* Coluna 2: Lista de Modelos */}
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <div className="flex h-6 shrink-0 items-center justify-between px-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
-                    <span>
-                      {tabs.find((t) => t.id === modelPickerTab)?.label || "Modelo"}
-                    </span>
-                    {modelPickerTab === "chat" && activeProvider && (
-                      <button
-                        type="button"
-                        disabled={switchingModel}
-                        onClick={handleTogglePower}
-                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] normal-case ${
-                          online ? "text-red-400 hover:bg-red-500/10" : "text-emerald-400 hover:bg-emerald-500/10"
-                        }`}
-                      >
-                        <Power className="h-2.5 w-2.5" />
-                        <span>{online ? "Desligar" : "Ligar"}</span>
-                      </button>
-                    )}
-                  </div>
-                  {modelPickerTab === "chat" && (
-                    <div className="mb-1.5 flex shrink-0 items-center gap-1 rounded-lg bg-black/30 p-0.5" aria-label="Origem dos modelos de chat">
-                      <button
-                        type="button"
-                        aria-pressed={chatModelSource === "local"}
-                        disabled={!localProviderAvailable || switchingModel}
-                        onClick={() => void handleChatModelSource("local")}
-                        className={`flex h-7 flex-1 items-center justify-center gap-1 rounded-md text-[11px] transition ${chatModelSource === "local" ? "bg-emerald-500/15 font-medium text-emerald-300" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"} disabled:cursor-not-allowed disabled:opacity-40`}
-                      >
-                        <Cpu className="h-3 w-3" /> Local
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={chatModelSource === "cloud"}
-                        disabled={!cloudProviderAvailable || switchingModel}
-                        onClick={() => void handleChatModelSource("cloud")}
-                        className={`flex h-7 flex-1 items-center justify-center gap-1 rounded-md text-[11px] transition ${chatModelSource === "cloud" ? "bg-sky-500/15 font-medium text-sky-300" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"} disabled:cursor-not-allowed disabled:opacity-40`}
-                      >
-                        <Globe className="h-3 w-3" /> Nuvem
-                      </button>
-                    </div>
-                  )}
-                  {pickerError && <div role="alert" className="px-1 text-[11px] text-red-400">{pickerError}</div>}
-                  <div key={modelPickerTab} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
-                    {modelPickerTab === "chat" && !chatModels.length &&
-                      renderEmpty("Nenhum modelo de chat disponível.")}
-                    {modelPickerTab === "chat" &&
-                      chatModels.map((m) => {
-                        const isCur = activeProvider?.model_id === m.alias && online;
-                        const paramMatch =
-                          (m.subtitle || "").match(/\b(\d+(?:\.\d+)?[BM])\b/i) ||
-                          (m.alias || "").match(/[-_](\d+(?:\.\d+)?[BM])\b/i);
-                        const paramBadge = paramMatch ? paramMatch[1].toUpperCase() : null;
-                        const ctxNum = m.context_window || m.profile?.context_window;
-                        const ctxBadge = ctxNum ? (ctxNum >= 1_000_000 ? `${Math.round(ctxNum / 100_000) / 10}M` : `${Math.round(ctxNum / 1024)}k`) : null;
-                        if (renamingModelAlias === m.alias) {
-                          return (
-                            <form
-                              key={m.filename}
-                              onSubmit={async (e) => {
-                                e.preventDefault();
-                                await api.renameModel(m.alias, renameDraft);
-                                setRenamingModelAlias(null);
-                                await loadMetadata();
-                              }}
-                              className="flex h-[27px] items-center gap-1 rounded-md bg-white/10 px-2"
-                            >
-                              <input
-                                autoFocus
-                                value={renameDraft}
-                                onChange={(e) => setRenameDraft(e.target.value)}
-                                placeholder={m.alias}
-                                className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-zinc-500"
-                              />
-                              <button
-                                type="submit"
-                                className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-emerald-500"
-                              >
-                                OK
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setRenamingModelAlias(null)}
-                                className="rounded p-0.5 text-zinc-400 hover:text-white"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
-                            </form>
-                          );
-                        }
-                        return (
-                          <div
-                            key={m.filename}
-                            className={`group flex h-[27px] w-full items-center justify-between gap-1 rounded-md px-2 text-left text-xs transition-colors ${
-                              isCur ? "bg-white/10 text-white" : "text-zinc-300 hover:bg-white/5"
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              title={m.display_name || m.alias}
-                              aria-pressed={isCur}
-                              disabled={switchingModel || !activeProvider}
-                              onClick={async () => {
-                                if (!activeProvider) return;
-                                setSwitchingModel(true);
-                                setModelPickerOpen(false);
-                                try {
-                                  const updated = await api.selectModel(activeProvider.id, m.filename, true);
-                                  setActiveProvider(updated);
-                                  setOnline(true);
-                                  await loadMetadata();
-                                } finally {
-                                  setSwitchingModel(false);
-                                }
-                              }}
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                            >
-                              <span className="truncate font-medium">{m.display_name || m.alias}</span>
-                              {ctxBadge && (
-                                <span className="shrink-0 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                                  {ctxBadge}
-                                </span>
-                              )}
-                              {m.is_paid && (
-                                <span
-                                  className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300"
-                                  title={m.price_label || "Modelo pago"}
-                                >
-                                  Pago
-                                </span>
-                              )}
-                              {paramBadge && (
-                                <span className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
-                                  {paramBadge}
-                                </span>
-                              )}
-                            </button>
-                            <div className="flex shrink-0 items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setRenamingModelAlias(m.alias);
-                                  setRenameDraft(m.display_name || m.alias);
-                                }}
-                                className="rounded p-0.5 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-zinc-200 group-hover:opacity-100"
-                                title="Personalizar nome do modelo"
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                              {isCur && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    {modelPickerTab === "vision" &&
-                      renderEcosystemList(visionModels, "vision", "Nenhum modelo de visão instalado.")}
-                    {modelPickerTab === "voice" &&
-                      renderEcosystemList(voiceModels, "voice", "Nenhum modelo de voz local encontrado.")}
-                    {modelPickerTab === "audio_fx" &&
-                      renderEcosystemList(audioFxModels, "audio_fx", "Nenhum modelo de áudio FX/música instalado.")}
-                    {modelPickerTab === "image" &&
-                      renderEcosystemList(imageModels, "image", "Nenhum modelo de imagem instalado.")}
-                    {modelPickerTab === "3d" &&
-                      renderEcosystemList(model3dList, "model3d", "Nenhum modelo/endpoint 3D configurado.")}
-                    {modelPickerTab === "video" &&
-                      renderEcosystemList(videoModels, "video", "Nenhum modelo/endpoint de vídeo configurado.")}
-                    {modelPickerTab === "embeddings" &&
-                      renderEcosystemList(embeddingModels, "embeddings", "Nenhum modelo de embeddings instalado.")}
-                    {modelPickerTab === "nlp" &&
-                      renderEcosystemList(nlpModels, "nlp", "Nenhum modelo NLP dedicado instalado.")}
-                  </div>
-                  {showThinking && (
-                    <label className="flex h-[34px] shrink-0 items-center justify-between gap-1 border-t border-white/10 pl-1.5 pt-1 text-[11px] text-zinc-400">
-                      Pensamento
-                      <select
-                        value={thinkingEffort}
-                        onChange={(e) => {
-                          const effort = e.target.value as ThinkingEffort;
-                          setThinkingEffort(effort);
-                          localStorage.setItem("nexus_thinking_effort", effort);
-                        }}
-                        className="h-6 min-w-0 cursor-pointer rounded-md bg-[#212121] px-1 text-zinc-200 outline-emerald-500"
-                      >
-                        <option value="disabled">Imediato</option>
-                        <option value="fast">Rápido</option>
-                        <option value="medium">Médio</option>
-                        <option value="high">Alto</option>
-                      </select>
-                    </label>
-                  )}
+                <div className="mb-2 flex shrink-0 items-center gap-1 rounded-lg bg-black/30 p-0.5" aria-label="Origem dos modelos de conversa">
+                  <button
+                    type="button"
+                    aria-pressed={chatModelSource === "local"}
+                    disabled={!localProviderAvailable || switchingModel}
+                    onClick={() => void handleChatModelSource("local")}
+                    className={`flex h-7 flex-1 items-center justify-center gap-1 rounded-md text-[11px] transition ${chatModelSource === "local" ? "bg-emerald-500/15 font-medium text-emerald-300" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"} disabled:cursor-not-allowed disabled:opacity-40`}
+                  >
+                    <Cpu className="h-3 w-3" /> Local
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={chatModelSource === "cloud"}
+                    disabled={!cloudProviderAvailable || switchingModel}
+                    onClick={() => void handleChatModelSource("cloud")}
+                    className={`flex h-7 flex-1 items-center justify-center gap-1 rounded-md text-[11px] transition ${chatModelSource === "cloud" ? "bg-sky-500/15 font-medium text-sky-300" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"} disabled:cursor-not-allowed disabled:opacity-40`}
+                  >
+                    <Globe className="h-3 w-3" /> Nuvem
+                  </button>
                 </div>
+
+                <label className="mb-1.5 flex h-8 shrink-0 items-center gap-2 rounded-lg border border-white/[0.08] bg-black/25 px-2 text-zinc-500">
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <input
+                    value={modelSearchQuery}
+                    onChange={(event) => setModelSearchQuery(event.target.value)}
+                    placeholder="Buscar modelo..."
+                    className="min-w-0 flex-1 bg-transparent text-xs text-zinc-200 outline-none placeholder:text-zinc-500"
+                  />
+                  <span className="text-[10px] tabular-nums">{localModels.filter((model) =>
+                    !model.filename.toLowerCase().includes("mmproj") &&
+                    !["image", "audio-tts", "audio-stt", "video", "embedding"].includes((model.family || "").toLowerCase()) &&
+                    `${model.display_name || ""} ${model.alias}`.toLowerCase().includes(modelSearchQuery.trim().toLowerCase())
+                  ).length}</span>
+                </label>
+
+                {pickerError && <div role="alert" className="mb-1.5 max-h-16 shrink-0 overflow-auto rounded-md bg-red-500/10 px-2 py-1 text-[11px] text-red-300">{pickerError}</div>}
+
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
+                  {localModels.filter((model) =>
+                    !model.filename.toLowerCase().includes("mmproj") &&
+                    !["image", "audio-tts", "audio-stt", "video", "embedding"].includes((model.family || "").toLowerCase()) &&
+                    `${model.display_name || ""} ${model.alias}`.toLowerCase().includes(modelSearchQuery.trim().toLowerCase())
+                  ).length === 0 ? (
+                    <div className="rounded-lg border border-white/[0.07] bg-white/[0.02] p-3 text-xs text-zinc-400">
+                      {switchingModel ? "Carregando modelos..." : modelSearchQuery ? "Nenhum modelo corresponde à busca." : "Nenhum modelo de conversa disponível neste provedor."}
+                      {!switchingModel && !modelSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => { setModelPickerOpen(false); openSettings("hub"); }}
+                          className="mt-2 block rounded-md bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/25"
+                        >Abrir Model Hub</button>
+                      )}
+                    </div>
+                  ) : localModels.filter((model) =>
+                    !model.filename.toLowerCase().includes("mmproj") &&
+                    !["image", "audio-tts", "audio-stt", "video", "embedding"].includes((model.family || "").toLowerCase()) &&
+                    `${model.display_name || ""} ${model.alias}`.toLowerCase().includes(modelSearchQuery.trim().toLowerCase())
+                  ).map((model) => {
+                    const isCurrent = activeProvider?.model_id === model.alias;
+                    const parameterMatch = (model.subtitle || "").match(/\b(\d+(?:\.\d+)?[BM])\b/i) || (model.alias || "").match(/[-_](\d+(?:\.\d+)?[BM])\b/i);
+                    const contextSize = model.context_window || model.profile?.context_window;
+                    const contextBadge = contextSize ? (contextSize >= 1_000_000 ? `${Math.round(contextSize / 100_000) / 10}M` : `${Math.round(contextSize / 1024)}k`) : null;
+                    if (renamingModelAlias === model.alias) {
+                      return (
+                        <form key={model.filename} onSubmit={async (event) => {
+                          event.preventDefault();
+                          try {
+                            await api.renameModel(model.alias, renameDraft);
+                            setRenamingModelAlias(null);
+                            await loadMetadata();
+                          } catch (error) {
+                            setPickerError(error instanceof Error ? error.message : "Não foi possível renomear o modelo.");
+                          }
+                        }} className="flex h-8 items-center gap-1 rounded-md bg-white/10 px-2">
+                          <input autoFocus value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} placeholder={model.alias} className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-zinc-500" />
+                          <button type="submit" className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-emerald-500">OK</button>
+                          <button type="button" onClick={() => setRenamingModelAlias(null)} className="rounded p-0.5 text-zinc-400 hover:text-white"><X className="h-3 w-3" /></button>
+                        </form>
+                      );
+                    }
+                    return (
+                      <div key={model.filename} className={`group flex min-h-8 items-center justify-between gap-1 rounded-md px-2 text-xs transition-colors ${isCurrent ? "bg-white/10 text-white" : "text-zinc-300 hover:bg-white/5"}`}>
+                        <button type="button" title={model.display_name || model.alias} aria-pressed={isCurrent} disabled={switchingModel || !activeProvider} onClick={async () => {
+                          if (!activeProvider) return;
+                          setSwitchingModel(true);
+                          setPickerError("");
+                          try {
+                            const updated = await api.selectModel(activeProvider.id, model.filename, true);
+                            setActiveProvider(updated);
+                            setOnline(true);
+                            setModelPickerOpen(false);
+                            await loadMetadata();
+                          } catch (error) {
+                            setPickerError(error instanceof Error ? error.message : "Não foi possível ativar este modelo local.");
+                          } finally {
+                            setSwitchingModel(false);
+                          }
+                        }} className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left disabled:opacity-50">
+                          <span className="truncate font-medium">{model.display_name || model.alias}</span>
+                          {contextBadge && <span className="shrink-0 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">{contextBadge}</span>}
+                          {parameterMatch && <span className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">{parameterMatch[1].toUpperCase()}</span>}
+                          {model.is_paid && <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300" title={model.price_label || "Modelo pago"}>Pago</span>}
+                        </button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button type="button" onClick={(event) => { event.stopPropagation(); setRenamingModelAlias(model.alias); setRenameDraft(model.display_name || model.alias); }} className="rounded p-0.5 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-zinc-200 group-hover:opacity-100" title="Personalizar nome do modelo"><Pencil className="h-3 w-3" /></button>
+                          {isCurrent && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <label className="flex h-8 shrink-0 items-center justify-between gap-2 border-t border-white/10 px-1.5 pt-1 text-[11px] text-zinc-400">
+                  Raciocínio
+                  <select value={thinkingEffort} onChange={(event) => {
+                    const effort = event.target.value as ThinkingEffort;
+                    setThinkingEffort(effort);
+                    localStorage.setItem("nexus_thinking_effort", effort);
+                  }} className="h-6 min-w-0 cursor-pointer rounded-md bg-[#212121] px-1 text-zinc-200 outline-emerald-500">
+                    <option value="disabled">Imediato</option>
+                    <option value="fast">Rápido</option>
+                    <option value="medium">Médio</option>
+                    <option value="high">Alto</option>
+                  </select>
+                </label>
               </div>
-              );
-            })()}
+            )}
 
             {(() => {
               const isExpanded =

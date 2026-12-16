@@ -78,9 +78,6 @@ export const SettingsPage: React.FC<Props> = ({
   const [draftPrompt, setDraftPrompt] = useState(systemPrompt);
   const [savedNotice, setSavedNotice] = useState(false);
   const [memInput, setMemInput] = useState("");
-  const [showAllProviderModels, setShowAllProviderModels] = useState(
-    () => localStorage.getItem("nexus_show_all_provider_models") === "true"
-  );
   const [editingProvider, setEditingProvider] = useState<{ item: ProviderConfig; isNew: boolean } | null>(null);
   const [editingModelProfile, setEditingModelProfile] = useState<{
     kind: "chat" | "voice" | "image" | "other";
@@ -100,8 +97,11 @@ export const SettingsPage: React.FC<Props> = ({
     cfg_scale: number;
   } | null>(null);
   const [ecoModels, setEcoModels] = useState<
-    Array<{ id: string; name: string; adapter: string; subtitle: string; capabilities: string[]; params?: Record<string, any> }>
+    Array<{ id: string; name: string; adapter: string; subtitle: string; capabilities: string[]; execution?: string[]; params?: Record<string, any> }>
   >([]);
+  const [ecoPrefs, setEcoPrefs] = useState<Record<string, string | null>>({});
+  const [savingEcoPref, setSavingEcoPref] = useState<string | null>(null);
+  const [ecoPrefError, setEcoPrefError] = useState("");
   const [endpoints, setEndpoints] = useState<{ model3d: string; video: string }>({ model3d: "", video: "" });
   const [endpointSaved, setEndpointSaved] = useState<string | null>(null);
   const [engineError, setEngineError] = useState("");
@@ -113,6 +113,7 @@ export const SettingsPage: React.FC<Props> = ({
       api.ecosystemCapabilities().then((res) => {
         setEcoModels((res.models || []).filter((m) => m.adapter !== "llama_cpp"));
       }).catch(() => {});
+      api.getEcosystemPreferences().then((res) => setEcoPrefs(res.preferences || {})).catch(() => {});
     } else if (tab === "engines") {
       api.ecosystemEngines().then((res) => {
         if (res.endpoints) setEndpoints(res.endpoints);
@@ -144,6 +145,34 @@ export const SettingsPage: React.FC<Props> = ({
     { key: "memory", label: `Memória (${memories.length})`, icon: <Database className="h-4 w-4" /> },
     { key: "appearance", label: "Aparência", icon: <Palette className="h-4 w-4" /> },
   ];
+
+  const modelPreferenceGroups = [
+    { key: "voice", label: "Voz", capabilities: ["text-to-speech"] },
+    { key: "audio_fx", label: "Áudio FX", capabilities: ["text-to-audio", "audio-to-audio"] },
+    { key: "image", label: "Imagem", capabilities: ["text-to-image"] },
+    { key: "model3d", label: "3D", capabilities: ["text-to-3d", "image-to-3d"] },
+    { key: "video", label: "Vídeo", capabilities: ["text-to-video", "image-to-video"] },
+    { key: "embeddings", label: "Embeddings", capabilities: ["feature-extraction", "sentence-similarity", "text-ranking"] },
+    { key: "nlp", label: "NLP", capabilities: ["translation", "summarization", "text-classification"] },
+  ] as const;
+
+  const saveModelPreference = async (
+    category: typeof modelPreferenceGroups[number]["key"],
+    modelId: string,
+  ) => {
+    setSavingEcoPref(category);
+    setEcoPrefError("");
+    try {
+      const result = await api.setEcosystemPreference(category, modelId || null);
+      setEcoPrefs(result.preferences || {});
+      if (category === "voice" && modelId) localStorage.setItem("nexus_live_voice", modelId);
+    } catch (error) {
+      setEcoPrefError(error instanceof Error ? error.message : "Não foi possível salvar a preferência.");
+    } finally {
+      setSavingEcoPref(null);
+    }
+  };
+
   const autoSeason = detectCurrentSeason();
 
   return (
@@ -386,6 +415,41 @@ export const SettingsPage: React.FC<Props> = ({
             </form>
           ) : tab === "models" ? (
             <div className="space-y-6">
+              {ecoModels.length > 0 && (
+                <section className="space-y-3 rounded-xl border border-white/[0.07] bg-white/[0.02] p-4">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">Modelos padrão por recurso</h2>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      A seleção de conversa fica no chat. Voz, imagem e outros engines são configurados aqui; em Automático, o Nexus escolhe um modelo compatível.
+                    </p>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {modelPreferenceGroups.map((group) => {
+                      const options = ecoModels.filter((model) =>
+                        group.capabilities.some((capability) => model.capabilities.includes(capability))
+                      );
+                      if (!options.length) return null;
+                      return (
+                        <label key={group.key} className="space-y-1 text-xs">
+                          <span className="text-zinc-400">{group.label}</span>
+                          <select
+                            value={ecoPrefs[group.key] || ""}
+                            disabled={savingEcoPref === group.key}
+                            onChange={(event) => void saveModelPreference(group.key, event.target.value)}
+                            className="h-9 w-full rounded-lg border border-white/10 bg-[#161616] px-2 text-zinc-200 outline-emerald-500 disabled:opacity-50"
+                          >
+                            <option value="">Automático</option>
+                            {options.map((model) => (
+                              <option key={model.id} value={model.id}>{model.name} · {model.adapter === "ynix_cloud" || model.execution?.includes("remote") ? "remoto" : "local"}</option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {ecoPrefError && <p role="alert" className="text-xs text-red-300">{ecoPrefError}</p>}
+                </section>
+              )}
               <div className="space-y-3">
                 <div>
                   <h2 className="text-base font-semibold text-white">Modelos de Chat (LLM)</h2>
@@ -537,23 +601,6 @@ export const SettingsPage: React.FC<Props> = ({
                     <Plus className="h-3.5 w-3.5" />
                     <span>Novo provedor</span>
                   </button>
-                </div>
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3.5 py-2.5">
-                  <div>
-                    <div className="text-xs font-medium text-zinc-200">Mostrar modelos de todos os provedores no seletor</div>
-                    <div className="mt-0.5 text-[11px] text-zinc-400">
-                      Quando desativado, o dropdown exibe apenas os modelos do provedor selecionado no momento.
-                    </div>
-                  </div>
-                  <ToggleSwitch
-                    checked={showAllProviderModels}
-                    label="Mostrar modelos de todos os provedores no seletor"
-                    onChange={(val) => {
-                      setShowAllProviderModels(val);
-                      localStorage.setItem("nexus_show_all_provider_models", String(val));
-                      window.dispatchEvent(new CustomEvent("nexus-provider-filter-changed", { detail: val }));
-                    }}
-                  />
                 </div>
                 <div className="divide-y divide-white/[0.06]">
                   {providers.map((p) => (
