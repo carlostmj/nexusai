@@ -1,0 +1,10 @@
+{
+  "id": "nexus_diagnostics",
+  "name": "Diagnóstico do sistema",
+  "version": "1.0.0",
+  "description": "Mostra informações básicas do runtime local do NexusAI.",
+  "author": "NexusAI",
+  "api_version": 1,
+  "entrypoint": "plugin.py",
+  "enabled_by_default": true
+}

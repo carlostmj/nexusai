@@ -1,0 +1,10 @@
+{
+  "id": "nexus_tube",
+  "name": "NexusTube",
+  "version": "1.1.0",
+  "description": "Pesquisa e baixa videos ou musicas do YouTube para a Galeria local, evitando duplicatas.",
+  "author": "NexusAI",
+  "api_version": 1,
+  "entrypoint": "plugin.py",
+  "enabled_by_default": true
+}

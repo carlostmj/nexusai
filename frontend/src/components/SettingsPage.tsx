@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, Check, Cpu, Database, Download, Globe, Palette, Pencil, Plus, Save, Sliders, Trash2, Wrench, Zap } from "lucide-react";
+import { ArrowLeft, Check, Cpu, Database, Download, Globe, Palette, Pencil, Plus, Puzzle, Save, Sliders, Trash2, Wrench, Zap } from "lucide-react";
 import { api } from "../services/api";
 import { ModelHubPanel } from "./ModelHubPanel";
 import { ProviderEditor } from "./ProviderEditor";
 import { SEASON_OPTIONS, detectCurrentSeason, type SeasonTheme } from "./SeasonalEffects";
 import { ToggleSwitch } from "./ToggleSwitch";
-import type { LocalGgufModel, MemoryItem, ProviderConfig, SkillDef, ToolDef } from "../types/api";
+import type { LocalGgufModel, MemoryItem, PluginDef, ProviderConfig, SkillDef, ToolDef } from "../types/api";
 
-export type TabKey = "models" | "providers" | "hub" | "agent" | "tools" | "skills" | "memory" | "appearance";
+export type TabKey = "models" | "providers" | "engines" | "plugins" | "hub" | "agent" | "tools" | "skills" | "memory" | "appearance";
 
 interface Props {
   onBack: () => void;
@@ -16,9 +16,11 @@ interface Props {
   providers: ProviderConfig[];
   localModels: LocalGgufModel[];
   onReloadMetadata: () => Promise<void>;
+  onResourcesChanged: () => Promise<void>;
   systemPrompt: string;
   tools: ToolDef[];
   skills: SkillDef[];
+  onTogglePlugin: (id: string, enabled: boolean) => Promise<void>;
   memories: MemoryItem[];
   seasonOverride: SeasonTheme | "auto";
   onChangeSeason: (val: SeasonTheme | "auto") => void;
@@ -52,9 +54,11 @@ export const SettingsPage: React.FC<Props> = ({
   providers,
   localModels,
   onReloadMetadata,
+  onResourcesChanged,
   systemPrompt,
   tools,
   skills,
+  onTogglePlugin,
   memories,
   seasonOverride,
   onChangeSeason,
@@ -100,16 +104,21 @@ export const SettingsPage: React.FC<Props> = ({
   >([]);
   const [endpoints, setEndpoints] = useState<{ model3d: string; video: string }>({ model3d: "", video: "" });
   const [endpointSaved, setEndpointSaved] = useState<string | null>(null);
+  const [engineError, setEngineError] = useState("");
+  const [plugins, setPlugins] = useState<PluginDef[]>([]);
+  const [pluginError, setPluginError] = useState("");
 
   useEffect(() => {
-    if (tab === "providers") {
-      api.ecosystemEngines().then((res) => {
-        if (res.endpoints) setEndpoints(res.endpoints);
-      }).catch(() => {});
-    } else if (tab === "models") {
+    if (tab === "models") {
       api.ecosystemCapabilities().then((res) => {
         setEcoModels((res.models || []).filter((m) => m.adapter !== "llama_cpp"));
       }).catch(() => {});
+    } else if (tab === "engines") {
+      api.ecosystemEngines().then((res) => {
+        if (res.endpoints) setEndpoints(res.endpoints);
+      }).catch(() => {});
+    } else if (tab === "plugins") {
+      api.listPlugins().then(setPlugins).catch(() => setPluginError("Não foi possível carregar os plugins."));
     }
   }, [tab]);
   const [editingSkill, setEditingSkill] = useState<{
@@ -126,6 +135,8 @@ export const SettingsPage: React.FC<Props> = ({
   const tabs: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
     { key: "models", label: "Modelos", icon: <Cpu className="h-4 w-4" /> },
     { key: "providers", label: "Provedores", icon: <Globe className="h-4 w-4" /> },
+    { key: "engines", label: "Engines", icon: <Cpu className="h-4 w-4" /> },
+    { key: "plugins", label: "Plugins", icon: <Puzzle className="h-4 w-4" /> },
     { key: "hub", label: "Model Hub", icon: <Download className="h-4 w-4" /> },
     { key: "agent", label: "Agente & Prompt", icon: <Save className="h-4 w-4" /> },
     { key: "tools", label: `Ferramentas (${tools.length})`, icon: <Wrench className="h-4 w-4" /> },
@@ -585,59 +596,50 @@ export const SettingsPage: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="space-y-3 border-t border-white/[0.08] pt-5">
-                <div>
-                  <h3 className="text-sm font-semibold text-white">Endpoints Multimodais (Remotos)</h3>
-                  <p className="mt-0.5 text-xs text-zinc-400">
-                    Conecte servidores externos opcionais para geração neural de 3D ou Vídeo (ex: TripoSR, Hunyuan3D, ComfyUI).
-                  </p>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs">
-                    <label className="block text-[11px] font-medium text-zinc-300">Endpoint 3D (Text/Image-to-3D)</label>
-                    <div className="flex gap-1.5">
-                      <input
-                        value={endpoints.model3d}
-                        onChange={(e) => setEndpoints({ ...endpoints, model3d: e.target.value })}
-                        placeholder="http://127.0.0.1:7860/api/3d"
-                        className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600"
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await api.saveEngineConfig("model3d", { remote_endpoint: endpoints.model3d });
-                          setEndpointSaved("model3d");
+            </div>
+          ) : tab === "engines" ? (
+            <div className="space-y-4">
+              <ModelHubPanel mode="engines" onResourcesChanged={onResourcesChanged} />
+              <div>
+                <h2 className="text-base font-semibold text-white">Engines locais de 3D e vídeo</h2>
+                <p className="mt-0.5 text-xs text-zinc-400">
+                  Configure engines de mídia locais. Endpoints públicos são recusados; use localhost, IP privado ou domínio .local.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {(["model3d", "video"] as const).map((engine) => (
+                  <div key={engine} className="space-y-2 rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs">
+                    <label className="block text-[11px] font-medium text-zinc-300">
+                      {engine === "model3d" ? "Endpoint 3D (Text/Image-to-3D)" : "Endpoint vídeo (Text/Image-to-Video)"}
+                    </label>
+                    <input
+                      value={endpoints[engine]}
+                      onChange={(e) => setEndpoints({ ...endpoints, [engine]: e.target.value })}
+                      placeholder={engine === "model3d" ? "http://127.0.0.1:7860/api/3d" : "http://127.0.0.1:8188/api/video"}
+                      className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setEngineError("");
+                        try {
+                          await api.saveEngineConfig(engine, { remote_endpoint: endpoints[engine] });
+                          setEndpointSaved(engine);
                           setTimeout(() => setEndpointSaved(null), 1800);
-                        }}
-                        className="rounded-lg bg-white/10 px-3 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/20"
-                      >
-                        {endpointSaved === "model3d" ? "Salvo!" : "Salvar"}
-                      </button>
-                    </div>
+                        } catch {
+                          setEngineError("Endpoint inválido. Use localhost, IP privado ou domínio .local.");
+                        }
+                      }}
+                      className="rounded-lg bg-white/10 px-3 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/20"
+                    >
+                      {endpointSaved === engine ? "Salvo!" : "Salvar endpoint"}
+                    </button>
                   </div>
-                  <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs">
-                    <label className="block text-[11px] font-medium text-zinc-300">Endpoint Vídeo (Text/Image-to-Video)</label>
-                    <div className="flex gap-1.5">
-                      <input
-                        value={endpoints.video}
-                        onChange={(e) => setEndpoints({ ...endpoints, video: e.target.value })}
-                        placeholder="http://127.0.0.1:8188/api/video"
-                        className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600"
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await api.saveEngineConfig("video", { remote_endpoint: endpoints.video });
-                          setEndpointSaved("video");
-                          setTimeout(() => setEndpointSaved(null), 1800);
-                        }}
-                        className="rounded-lg bg-white/10 px-3 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/20"
-                      >
-                        {endpointSaved === "video" ? "Salvo!" : "Salvar"}
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                ))}
+              </div>
+              {engineError && <div role="alert" className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-300">{engineError}</div>}
+              <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3 text-xs text-zinc-400">
+                Downloads e instalação dos executáveis ficam no Model Hub. Plugins aparecem em uma área separada.
               </div>
             </div>
           ) : null}
@@ -669,6 +671,56 @@ export const SettingsPage: React.FC<Props> = ({
                   Salvar instruções
                 </button>
                 {savedNotice && <span className="text-xs text-emerald-400">Salvo com sucesso.</span>}
+              </div>
+            </div>
+          )}
+
+          {tab === "plugins" && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-base font-semibold text-white">Plugins do NexusAI</h2>
+                <p className="mt-0.5 text-xs text-zinc-400">
+                  Extensões fornecidas pelo NexusAI ou adicionadas por desenvolvedores. Ao ativar, o código Python do plugin roda com as permissões do NexusAI.
+                </p>
+              </div>
+              {pluginError && <div role="alert" className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-300">{pluginError}</div>}
+              {!plugins.length && !pluginError && (
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-4 text-xs text-zinc-400">
+                  Nenhum plugin encontrado. Adicione plugins de desenvolvedor em Documents/Nexus/plugins e reabra esta aba para detectá-los sem reiniciar o NexusAI.
+                </div>
+              )}
+              <div className="space-y-2">
+                {plugins.map((plugin) => (
+                  <div key={`${plugin.origin}:${plugin.id}`} className="flex items-start justify-between gap-4 rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium text-white">{plugin.name}</span>
+                        <span className="rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] text-zinc-300">
+                          {plugin.origin === "system" ? "NexusAI" : "Desenvolvedor"}
+                        </span>
+                        <span className="text-[10px] text-zinc-500">v{plugin.version}</span>
+                      </div>
+                      <p className="mt-1 text-xs text-zinc-400">{plugin.description || "Sem descrição."}</p>
+                      {plugin.tools.length > 0 && <p className="mt-1 text-[10px] text-zinc-500">Ferramentas: {plugin.tools.join(", ")}</p>}
+                      {plugin.error && <p role="alert" className="mt-1 text-[11px] text-red-300">{plugin.error}</p>}
+                      <p className="mt-1 truncate font-mono text-[10px] text-zinc-600" title={plugin.directory}>{plugin.directory}</p>
+                    </div>
+                    <ToggleSwitch
+                      checked={plugin.enabled}
+                      label={`Ativar plugin ${plugin.name}`}
+                      onChange={async (enabled) => {
+                        setPluginError("");
+                        try {
+                          await onTogglePlugin(plugin.id, enabled);
+                          setPlugins(await api.listPlugins());
+                        } catch (error) {
+                          setPluginError(error instanceof Error ? error.message : "Não foi possível alterar o plugin.");
+                          setPlugins(await api.listPlugins().catch(() => plugins));
+                        }
+                      }}
+                    />
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -991,7 +1043,7 @@ export const SettingsPage: React.FC<Props> = ({
             </div>
           )}
 
-          {tab === "hub" && <ModelHubPanel />}
+          {tab === "hub" && <ModelHubPanel onResourcesChanged={onResourcesChanged} />}
         </div>
       </div>
     </div>

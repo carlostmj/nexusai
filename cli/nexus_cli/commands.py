@@ -62,6 +62,25 @@ def cmd_skills() -> None:
         print(f"[{state}] {skill.id} | {skill.name} | prio={skill.priority}")
 
 
+def cmd_plugins(enable: str | None = None, disable: str | None = None) -> int:
+    target = enable or disable
+    if target:
+        try:
+            plugin = container.plugin_manager.set_enabled(target, bool(enable))
+        except (ValueError, RuntimeError) as exc:
+            print(f"Erro no plugin {target}: {exc}")
+            return 2
+        if plugin is None:
+            print(f"Plugin não encontrado: {target}")
+            return 2
+    for plugin in container.plugin_manager.list_plugins():
+        state = "ON" if plugin["enabled"] else "OFF"
+        tools = f" | tools: {', '.join(plugin['tools'])}" if plugin["tools"] else ""
+        error = f" | erro: {plugin['error']}" if plugin["error"] else ""
+        print(f"[{state}] {plugin['id']} | {plugin['name']} | {plugin['origin']} v{plugin['version']}{tools}{error}")
+    return 0
+
+
 def main() -> None:
     configure_console()
     parser = argparse.ArgumentParser(prog="assistant", description="CLI do agente, usando o runtime do site")
@@ -70,6 +89,10 @@ def main() -> None:
         cmd = sub.add_parser(name)
         if name == "status":
             cmd.add_argument("--provider")
+    plugins = sub.add_parser("plugins", help="Liste e gerencie plugins locais confiáveis")
+    plugin_actions = plugins.add_mutually_exclusive_group()
+    plugin_actions.add_argument("--enable", metavar="ID")
+    plugin_actions.add_argument("--disable", metavar="ID")
     chat = sub.add_parser("chat", help="Converse pelo AgentRuntime sem abrir o navegador")
     chat.add_argument("--provider", help="ID do provedor, por exemplo ynix_ai")
     chat.add_argument("--session", help="Continue uma sessão existente")
@@ -98,6 +121,8 @@ def main() -> None:
         elif args.command == "skills":
             cmd_skills()
             code = 0
+        elif args.command == "plugins":
+            code = cmd_plugins(args.enable, args.disable)
         elif args.command == "chat":
             code = asyncio.run(cmd_chat(args.provider, args.session, args.message,
                                         not args.quiet_tools, args.effort,

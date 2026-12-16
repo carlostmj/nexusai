@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import sys
 import tempfile
+import re
+import unicodedata
 from pathlib import Path
 
 from sqlalchemy.orm import sessionmaker
@@ -48,10 +50,15 @@ async def cmd_eval(provider_id: str | None = None) -> int:
         },
         {
             "name": "seleção de skill e resposta curta",
-            "prompt": "Em uma frase, explique a diferença entre lista e tupla em Python.",
-            "allowed": None,
+            "prompt": "Em Python: qual entre lista e tupla permite trocar um item por indice? Quais permitem ler um item por indice? Responda em duas linhas, sem exemplo.",
+            "allowed": [],
             "skill": "python_developer",
             "expected": None,
+            "required_terms": ["lista", "tupla", "indice"],
+            "forbidden_patterns": [
+                r"tuplas?.{0,100}n.{1,2}o\s+(?:podem|conseguem|possuem|tem)\s+(?:ser\s+)?(?:indexadas?|suporte.{0,20}index)",
+                r"\b(?:tuplas?\s+(?:sao|e)|ambas\s+sao)\s+mutaveis\b",
+            ],
         },
     ]
     failures = 0
@@ -64,6 +71,7 @@ async def cmd_eval(provider_id: str | None = None) -> int:
                 answer, events, errored = await run_turn(
                     db, session.id, case["prompt"], provider,
                     enabled_tools=case["allowed"],
+                    permission_mode="read_only",
                 )
                 called = {
                     (event.get("data") or {}).get("tool_name")
@@ -74,12 +82,17 @@ async def cmd_eval(provider_id: str | None = None) -> int:
                     for event in events if event.get("event") == EventType.AGENT_PLANNING.value
                     for skill in (event.get("data") or {}).get("skills", [])
                 }
+                planned_ids = {
+                    skill_id
+                    for event in events if event.get("event") == EventType.AGENT_PLANNING.value
+                    for skill_id in (event.get("data") or {}).get("skill_ids", [])
+                }
                 problems = []
                 if errored:
                     problems.append("erro no runtime")
                 if case.get("tool") and case["tool"] not in called:
                     problems.append(f"não chamou {case['tool']}")
-                if case.get("skill") and not any(
+                if case.get("skill") and case["skill"] not in planned_ids and not any(
                     case["skill"].casefold() in skill.casefold()
                     or (case["skill"] == "python_developer" and "python" in skill.casefold())
                     for skill in planned
@@ -87,6 +100,15 @@ async def cmd_eval(provider_id: str | None = None) -> int:
                     problems.append(f"skill ausente: {case['skill']}")
                 if case.get("expected") and case["expected"] not in answer:
                     problems.append(f"resultado esperado ausente: {case['expected']}")
+                answer_folded = unicodedata.normalize("NFKD", answer.casefold()).encode("ascii", "ignore").decode("ascii")
+                missing_terms = [term for term in case.get("required_terms", []) if term not in answer_folded]
+                if missing_terms:
+                    problems.append(f"termos obrigatórios ausentes: {', '.join(missing_terms)}")
+                alternatives = case.get("required_any", [])
+                if alternatives and not any(term in answer_folded for term in alternatives):
+                    problems.append(f"conceito obrigatório ausente: {' / '.join(alternatives)}")
+                if any(re.search(pattern, answer_folded) for pattern in case.get("forbidden_patterns", [])):
+                    problems.append("a resposta contradiz um fato essencial de Python")
                 if not answer.strip():
                     problems.append("resposta vazia")
                 if problems:

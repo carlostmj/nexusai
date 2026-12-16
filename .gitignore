@@ -12,6 +12,7 @@ backend/data/
 backend/logs/
 backend/.pytest_tmp/
 backend/.pytest_*/
+backend/.pytest-*/
 data/
 logs/
 workspace/

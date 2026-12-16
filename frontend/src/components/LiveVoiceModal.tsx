@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Mic, MicOff, Volume2, X } from "lucide-react";
+import { Mic, MicOff, Send, Volume2, X } from "lucide-react";
 import { api } from "../services/api";
+import { encodeWav16k } from "../utils/audio";
 
 type LivePhase = "listening" | "transcribing" | "thinking" | "speaking" | "muted";
 
@@ -9,50 +10,6 @@ interface Props {
   onEnsureSession: () => Promise<string>;
   onRefreshMessages: (sid: string) => Promise<void>;
   onClose: () => void;
-}
-
-function encodeWav16k(chunks: Float32Array[], inputRate: number): Blob {
-  let totalLen = 0;
-  for (const c of chunks) totalLen += c.length;
-  const merged = new Float32Array(totalLen);
-  let offset = 0;
-  for (const c of chunks) {
-    merged.set(c, offset);
-    offset += c.length;
-  }
-
-  const targetRate = 16000;
-  const ratio = inputRate / targetRate;
-  const newLen = Math.max(1, Math.floor(merged.length / ratio));
-  const pcm = new Int16Array(newLen);
-  for (let i = 0; i < newLen; i++) {
-    const idx = Math.min(merged.length - 1, Math.floor(i * ratio));
-    const s = Math.max(-1, Math.min(1, merged[idx]));
-    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-  }
-
-  const buf = new ArrayBuffer(44 + pcm.length * 2);
-  const view = new DataView(buf);
-  const writeStr = (pos: number, str: string) => {
-    for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
-  };
-  writeStr(0, "RIFF");
-  view.setUint32(4, 36 + pcm.length * 2, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, targetRate, true);
-  view.setUint32(28, targetRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, pcm.length * 2, true);
-  for (let i = 0; i < pcm.length; i++) {
-    view.setInt16(44 + i * 2, pcm[i], true);
-  }
-  return new Blob([buf], { type: "audio/wav" });
 }
 
 function cleanSpeechText(md: string): string {
@@ -79,6 +36,8 @@ export const LiveVoiceModal: React.FC<Props> = ({
   const [userSubtitle, setUserSubtitle] = useState("");
   const [aiSubtitle, setAiSubtitle] = useState("Pode falar, estou ouvindo...");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [transcriberWarm, setTranscriberWarm] = useState(false);
+  const [transcriberFallback, setTranscriberFallback] = useState(false);
 
   const phaseRef = useRef<LivePhase>("listening");
   const voiceRef = useRef(voice);
@@ -88,6 +47,7 @@ export const LiveVoiceModal: React.FC<Props> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const procRef = useRef<ScriptProcessorNode | null>(null);
+  const muteGainRef = useRef<GainNode | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const closedRef = useRef(false);
@@ -96,6 +56,10 @@ export const LiveVoiceModal: React.FC<Props> = ({
   const speechStartedRef = useRef(false);
   const lastVoiceAtRef = useRef(0);
   const recordStartAtRef = useRef(0);
+  const ambientRmsRef = useRef(0.004);
+  const preRollRef = useRef<Float32Array[]>([]);
+  const loudFramesRef = useRef(0);
+  const lastVolumeUpdateRef = useRef(0);
 
   const setLivePhase = (p: LivePhase) => {
     phaseRef.current = p;
@@ -114,6 +78,9 @@ export const LiveVoiceModal: React.FC<Props> = ({
     speechStartedRef.current = false;
     lastVoiceAtRef.current = Date.now();
     recordStartAtRef.current = Date.now();
+    preRollRef.current = [];
+    loudFramesRef.current = 0;
+    setVolume(0);
   };
 
   const processUtterance = async () => {
@@ -130,7 +97,7 @@ export const LiveVoiceModal: React.FC<Props> = ({
     setLivePhase("transcribing");
     setErrorMsg(null);
     try {
-      const tr = await api.audioTranscribe(wavBlob, "pt");
+      const tr = await api.audioTranscribe(wavBlob, "pt", true);
       const text = (tr.text || "").trim();
       if (closedRef.current) return;
       if (text.length < 2) {
@@ -165,6 +132,7 @@ export const LiveVoiceModal: React.FC<Props> = ({
       const decoder = new TextDecoder();
       let buf = "";
       let replyText = "";
+      let lastSubtitleUpdateAt = 0;
 
       while (true) {
         const { value, done } = await reader.read();
@@ -181,8 +149,14 @@ export const LiveVoiceModal: React.FC<Props> = ({
             const evt = JSON.parse(payload);
             if (evt.event === "message.updated") {
               replyText += evt.data.delta || "";
+              const now = Date.now();
+              if (now - lastSubtitleUpdateAt >= 80) {
+                lastSubtitleUpdateAt = now;
+                setAiSubtitle(replyText.slice(-700));
+              }
             } else if (evt.event === "agent.tool_result") {
               replyText = "";
+              setAiSubtitle("Concluindo a resposta...");
             }
           } catch {}
         }
@@ -242,39 +216,61 @@ export const LiveVoiceModal: React.FC<Props> = ({
           return;
         }
         streamRef.current = stream;
+        void api.audioWarmup()
+          .catch(() => setTranscriberFallback(true))
+          .finally(() => setTranscriberWarm(true));
         const ctx = new AudioContext();
         ctxRef.current = ctx;
+        await ctx.resume();
         const source = ctx.createMediaStreamSource(stream);
         const proc = ctx.createScriptProcessor(4096, 1, 1);
+        const muteGain = ctx.createGain();
+        muteGain.gain.value = 0;
         procRef.current = proc;
+        muteGainRef.current = muteGain;
 
         resetCapture();
         proc.onaudioprocess = (ev) => {
-          if (closedRef.current || phaseRef.current !== "listening") {
-            setVolume(0);
-            return;
-          }
+          if (closedRef.current || phaseRef.current !== "listening") return;
           const input = ev.inputBuffer.getChannelData(0);
           let sum = 0;
           for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
           const rms = Math.sqrt(sum / input.length);
-          setVolume(Math.min(1, rms * 8));
-
           const now = Date.now();
-          if (rms > 0.018) {
-            speechStartedRef.current = true;
-            lastVoiceAtRef.current = now;
+          if (now - lastVolumeUpdateRef.current >= 100) {
+            lastVolumeUpdateRef.current = now;
+            setVolume(Math.min(1, rms * 8));
           }
-          if (speechStartedRef.current) {
+
+          const threshold = Math.max(0.012, ambientRmsRef.current * 2.8);
+          if (!speechStartedRef.current) {
+            preRollRef.current.push(new Float32Array(input));
+            if (preRollRef.current.length > 4) preRollRef.current.shift();
+            if (rms > threshold) {
+              loudFramesRef.current += 1;
+              if (loudFramesRef.current >= 2) {
+                speechStartedRef.current = true;
+                pcmChunksRef.current = [...preRollRef.current];
+                lastVoiceAtRef.current = now;
+                recordStartAtRef.current = now;
+                setUserSubtitle("");
+              }
+            } else {
+              loudFramesRef.current = 0;
+              ambientRmsRef.current = ambientRmsRef.current * 0.94 + rms * 0.06;
+            }
+          } else {
             pcmChunksRef.current.push(new Float32Array(input));
-            if (now - lastVoiceAtRef.current > 1250 || now - recordStartAtRef.current > 15000) {
+            if (rms > threshold * 0.7) lastVoiceAtRef.current = now;
+            if (now - lastVoiceAtRef.current > 1400 || now - recordStartAtRef.current > 30000) {
               processUtterance();
             }
           }
         };
 
         source.connect(proc);
-        proc.connect(ctx.destination);
+        proc.connect(muteGain);
+        muteGain.connect(ctx.destination);
       } catch (err: any) {
         setErrorMsg(err?.message || "Não foi possível acessar o microfone.");
       }
@@ -287,8 +283,10 @@ export const LiveVoiceModal: React.FC<Props> = ({
       abortRef.current?.abort();
       stopSpeaking();
       procRef.current?.disconnect();
+      muteGainRef.current?.disconnect();
       ctxRef.current?.close().catch(() => {});
       streamRef.current?.getTracks().forEach((t) => t.stop());
+      void api.audioStop().catch(() => undefined);
     };
   }, []);
 
@@ -365,9 +363,13 @@ export const LiveVoiceModal: React.FC<Props> = ({
         <div className="space-y-2 max-w-md">
           <div className="text-xs font-semibold uppercase tracking-widest text-zinc-400">
             {phase === "listening"
-              ? "Ouvindo..."
+              ? transcriberWarm
+                ? transcriberFallback
+                  ? "Ouvindo · reconhecimento local em modo compatível"
+                  : "Ouvindo · pausa para enviar ou envie manualmente"
+                : "Preparando reconhecimento local · pode falar"
               : phase === "transcribing"
-                ? "Transcrevendo (Whisper)..."
+                ? "Transcrevendo localmente (modo rápido)..."
                 : phase === "thinking"
                   ? "Pensando..."
                   : phase === "speaking"
@@ -383,6 +385,15 @@ export const LiveVoiceModal: React.FC<Props> = ({
       </div>
 
       <div className="flex items-center gap-3">
+        {phase === "listening" && speechStartedRef.current && (
+          <button
+            onClick={processUtterance}
+            className="inline-flex items-center gap-2 rounded-full bg-emerald-500/20 px-4 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30"
+          >
+            <Send className="h-4 w-4" />
+            <span>Enviar fala</span>
+          </button>
+        )}
         <button
           onClick={() => {
             if (phase === "muted") {

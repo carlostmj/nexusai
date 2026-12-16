@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -13,7 +14,7 @@ from app.container import container, get_db
 from app.core.enums import ProviderType, SessionStatus
 from app.engines.sessions.service import SessionService
 from app.models.db import ProviderConfigDB
-from app.providers.hardware import detect_hardware, run_llama_benchmark
+from app.providers.hardware import detect_hardware, recommend_local_models, run_llama_benchmark
 from app.providers.registry import (
     build_provider_client,
     get_active_provider_config,
@@ -42,6 +43,7 @@ class DiscoverModelsReq(BaseModel):
 class BenchmarkReq(BaseModel):
     provider_id: str
     model_id: str | None = None
+    auto_apply: bool = True
 
 
 class CreateProviderReq(BaseModel):
@@ -110,6 +112,35 @@ def get_system_hardware():
     return detect_hardware()
 
 
+@router.get("/models/recommendations")
+def get_model_recommendations():
+    hardware = detect_hardware()
+    models = container.llama_manager.list_local_gguf()
+    vram_gb = (hardware.get("vram_total_mb") or 0) / 1024
+    free_ram_gb = float(hardware.get("free_ram_gb") or 0)
+    if free_ram_gb < 3:
+        search_hint = {
+            "query": "1B-3B GGUF Q4_K_M",
+            "reason": "A VRAM comporta modelos maiores, mas a RAM livre do sistema est\u00e1 baixa agora. Prefira modelos compactos ou feche outros aplicativos antes de carregar um modelo maior.",
+        }
+    elif vram_gb >= 10:
+        search_hint = {"query": "7B GGUF Q4_K_M", "reason": "A VRAM detectada comporta modelos 7B quantizados com margem."}
+    elif vram_gb >= 7:
+        search_hint = {"query": "7B GGUF Q4_K_M", "reason": "Procure modelos 4B–7B quantizados; confira o tamanho do arquivo e o contexto."}
+    elif vram_gb >= 4:
+        search_hint = {"query": "4B GGUF Q4_K_M", "reason": "Modelos 1B–4B em Q4 tendem a deixar mais espaço para contexto."}
+    elif free_ram_gb >= 12:
+        search_hint = {"query": "3B GGUF Q4_K_M", "reason": "Priorize modelos compactos; a RAM pode complementar a GPU."}
+    else:
+        search_hint = {"query": "1B GGUF Q4_K_M", "reason": "Modelos pequenos reduzem pressão de memória e costumam responder melhor neste perfil."}
+    return {
+        "hardware": hardware,
+        "models": recommend_local_models(models, hardware),
+        "search_hint": search_hint,
+        "estimate_note": "Estimativa baseada no tamanho GGUF, contexto e buffers. O resultado real varia com o backend, contexto e modelos que já estão carregados.",
+    }
+
+
 @router.post("/models/discover")
 async def discover_models(req: DiscoverModelsReq, db: Session = Depends(get_db)):
     configs = {c.id: c for c in list_provider_configs(db)}
@@ -144,6 +175,8 @@ async def discover_models(req: DiscoverModelsReq, db: Session = Depends(get_db))
                     "supports_tools": bool(info.get("supports_tools", True)),
                     "input_price_per_1m": info.get("input_price_per_1m"),
                     "output_price_per_1m": info.get("output_price_per_1m"),
+                    "is_paid": bool(info.get("is_paid")),
+                    "price_label": info.get("price_label") or ("Pago" if info.get("is_paid") else "Gratuito"),
                     "size_gb": None,
                     "active": cfg.model_id == mid,
                 }
@@ -180,8 +213,8 @@ async def benchmark_model(req: BenchmarkReq, db: Session = Depends(get_db)):
     if cfg.provider_type != ProviderType.LLAMA_CPP:
         return {"ok": True, "hardware": detect_hardware(), "recommended": detect_hardware()["recommended"]}
     target = req.model_id or cfg.model_id
-    res = await run_llama_benchmark(target, auto_apply=True)
-    if res.get("ok") and res.get("recommended"):
+    res = await run_llama_benchmark(target, auto_apply=req.auto_apply)
+    if req.auto_apply and res.get("ok") and res.get("recommended"):
         rec = res["recommended"]
         row = db.query(ProviderConfigDB).filter(ProviderConfigDB.id == req.provider_id).first()
         if row and (not req.model_id or Path(req.model_id).stem == Path(cfg.model_id or "").stem):
@@ -297,24 +330,13 @@ async def select_model(req: SelectModelReq, db: Session = Depends(get_db)):
         from app.models.db import ProviderConfigDB
         from app.providers.llama_manager import get_model_profile
 
+        profile = None
         if req.model_id:
             profile = get_model_profile(target_model)
             if profile:
                 cfg = cfg.model_copy(update=profile)
-                row = db.query(ProviderConfigDB).filter(ProviderConfigDB.id == req.provider_id).first()
-                if row:
-                    extra = {}
-                    try:
-                        extra = json.loads(row.extra_params_json or "{}")
-                    except Exception:
-                        extra = {}
-                    for k, v in profile.items():
-                        if k in ("batch_size", "ubatch_size", "flash_attn", "threads", "n_gpu_layers", "cache_type_v"):
-                            extra[k] = v
-                        elif hasattr(row, k):
-                            setattr(row, k, v)
-                    row.extra_params_json = json.dumps(extra, ensure_ascii=False)
-                    db.commit()
+                if "native_tools" in profile:
+                    cfg = cfg.model_copy(update={"supports_tools": bool(profile["native_tools"])})
 
         # Selecting the local provider should not block on loading a multi-GB
         # model (or fail when it has not been installed yet). The runtime starts
@@ -324,9 +346,30 @@ async def select_model(req: SelectModelReq, db: Session = Depends(get_db)):
                 res = await container.llama_manager.switch_model(target_model, provider_cfg=cfg)
                 target_model = res["alias"]
             except FileNotFoundError as exc:
+                db.rollback()
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except Exception as exc:
+                db.rollback()
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+        # Persist profile and model selection together, only after the local
+        # server confirmed that the requested model started successfully.
+        if req.model_id and profile:
+            row = db.query(ProviderConfigDB).filter(ProviderConfigDB.id == req.provider_id).first()
+            if row:
+                extra = {}
+                try:
+                    extra = json.loads(row.extra_params_json or "{}")
+                except Exception:
+                    extra = {}
+                for key, value in profile.items():
+                    if key in ("batch_size", "ubatch_size", "flash_attn", "threads", "n_gpu_layers", "cache_type_v"):
+                        extra[key] = value
+                    elif hasattr(row, key):
+                        setattr(row, key, value)
+                if "native_tools" in profile:
+                    row.supports_tools = bool(profile["native_tools"])
+                row.extra_params_json = json.dumps(extra, ensure_ascii=False)
     elif req.model_id:
         from app.models.db import ProviderConfigDB
         from app.providers.registry import build_provider_client
@@ -369,9 +412,10 @@ def stop_model(req: StopModelReq, db: Session = Depends(get_db)):
     configs = {c.id: c for c in list_provider_configs(db)}
     if req.provider_id not in configs:
         raise HTTPException(status_code=404, detail="Provedor não encontrado")
+    stopped = False
     if configs[req.provider_id].provider_type == ProviderType.LLAMA_CPP:
-        container.llama_manager.stop()
-    return {"ok": True, "provider_id": req.provider_id}
+        stopped = container.llama_manager.stop()
+    return {"ok": True, "provider_id": req.provider_id, "managed_process_stopped": stopped}
 
 
 @router.post("/models")

@@ -58,9 +58,33 @@ def list_tools():
 
 @router.post("/tools/{tool_name}/toggle")
 def toggle_tool(tool_name: str, req: ToggleReq):
+    tool = container.tool_registry.get(tool_name)
+    if tool and tool.definition.category.startswith("plugin:") and req.enabled:
+        plugin_id = tool.definition.category.removeprefix("plugin:")
+        plugin = container.plugin_manager.get_plugin(plugin_id)
+        if not plugin or not plugin["enabled"]:
+            raise HTTPException(status_code=409, detail="Ative o plugin antes de habilitar uma ferramenta dele.")
     if not container.tool_registry.set_enabled(tool_name, req.enabled):
         raise HTTPException(status_code=404, detail="Tool não encontrada")
     return {"ok": True, "name": tool_name, "enabled": req.enabled}
+
+
+@router.get("/plugins")
+def list_plugins():
+    return container.plugin_manager.refresh()
+
+
+@router.post("/plugins/{plugin_id}/toggle")
+def toggle_plugin(plugin_id: str, req: ToggleReq):
+    try:
+        plugin = container.plugin_manager.set_enabled(plugin_id, req.enabled)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not plugin:
+        raise HTTPException(status_code=404, detail="Plugin não encontrado")
+    return {"ok": True, "plugin": plugin}
 
 
 @router.get("/skills")

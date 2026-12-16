@@ -59,6 +59,19 @@ export interface ToolDef {
   enabled: boolean;
 }
 
+export interface PluginDef {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  origin: "system" | "developer";
+  enabled: boolean;
+  tools: string[];
+  error?: string | null;
+  directory: string;
+}
+
 export interface SkillDef {
   id: string;
   name: string;
@@ -90,6 +103,10 @@ export interface LocalGgufModel {
   max_output_tokens?: number;
   supports_thinking?: boolean;
   supports_vision?: boolean;
+  input_price_per_1m?: number | null;
+  output_price_per_1m?: number | null;
+  is_paid?: boolean;
+  price_label?: string;
   size_gb: number | null;
   active: boolean;
   profile?: {
@@ -101,6 +118,45 @@ export interface LocalGgufModel {
     repetition_penalty?: number;
     native_tools?: boolean;
   };
+}
+
+export interface SystemHardware {
+  cpu_threads: number;
+  total_ram_gb: number;
+  free_ram_gb: number;
+  gpu_name: string;
+  vram_total_mb: number;
+  vram_free_mb: number;
+  vulkan_available?: boolean;
+  cuda_available?: boolean;
+  recommended: Record<string, any>;
+}
+
+export interface LocalModelRecommendation extends LocalGgufModel {
+  fit: "gpu" | "gpu_after_unload" | "hybrid" | "cpu" | "insufficient";
+  fit_label: string;
+  explanation: string;
+  task: string;
+  context_window: number;
+  estimated_vram_gb: number;
+  estimated_ram_gb: number;
+  measured_tps: number | null;
+  measured_here: boolean;
+  benchmark?: {
+    prompt_tokens_per_second?: number;
+    generation_tokens_per_second?: number;
+    measured_at?: string;
+    gpu_name?: string;
+    context_window?: number;
+    model_size_mb?: number;
+  } | null;
+}
+
+export interface ModelRecommendationsResponse {
+  hardware: SystemHardware;
+  models: LocalModelRecommendation[];
+  search_hint: { query: string; reason: string };
+  estimate_note: string;
 }
 
 export type ThinkingEffort = "disabled" | "fast" | "medium" | "high";

@@ -6,9 +6,10 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from app.config import settings
+from app.config import NEXUS_HOME, settings
 from app.container import container
 from app.ecosystem.core.workflows import WorkflowStepSpec
+from app.ecosystem.core.local_endpoint import validate_local_endpoint
 from app.ecosystem.hub import list_repo_files, search_hub_models
 
 router = APIRouter()
@@ -192,9 +193,15 @@ def update_engine_config(engine_id: str, body: EngineConfigReq):
         p.mkdir(parents=True, exist_ok=True)
         container.audio_adapter.models_dir = p
     elif engine_id == "model3d" and body.remote_endpoint is not None:
-        container.model3d_adapter.remote_endpoint = body.remote_endpoint.strip()
+        try:
+            container.model3d_adapter.remote_endpoint = validate_local_endpoint(body.remote_endpoint)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     elif engine_id == "video" and body.remote_endpoint is not None:
-        container.video_adapter.remote_endpoint = body.remote_endpoint.strip()
+        try:
+            container.video_adapter.remote_endpoint = validate_local_endpoint(body.remote_endpoint)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     else:
         raise HTTPException(status_code=400, detail=f"Configuração inválida para motor: {engine_id}")
     return {"ok": True, "engine_id": engine_id}
@@ -254,10 +261,26 @@ async def audio_speak(body: SpeakRequest):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@router.post("/audio/warmup")
+async def audio_warmup():
+    try:
+        await container.audio_adapter.warmup_transcriber()
+        return {"ok": True, "ready": True}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Não foi possível preparar o Whisper local: {exc}")
+
+
+@router.post("/audio/stop")
+async def audio_stop():
+    await container.audio_adapter.unload()
+    return {"ok": True}
+
+
 @router.post("/audio/transcribe")
 async def audio_transcribe(
     file: UploadFile = File(...),
     language: str = Form("pt"),
+    fast: bool = Form(False),
 ):
     import tempfile
     from pathlib import Path
@@ -269,7 +292,7 @@ async def audio_transcribe(
         tmp.write(raw)
         tmp_path = Path(tmp.name)
     try:
-        text = await container.audio_adapter.transcribe(audio_path=tmp_path, language=language)
+        text = await container.audio_adapter.transcribe(audio_path=tmp_path, language=language, fast=fast)
         cleaned = text.replace("[BLANK_AUDIO]", "").strip()
         return {"ok": True, "text": cleaned}
     except Exception as exc:
@@ -306,6 +329,11 @@ def _load_prefs() -> dict[str, str | None]:
                 defaults.update({k: v for k, v in loaded.items() if k in defaults})
         except Exception:
             pass
+    # Older UI builds stored Ynix image IDs without the adapter prefix. Cloud
+    # generation requires that prefix so it cannot be mistaken for a local model.
+    image_pref = defaults.get("image")
+    if isinstance(image_pref, str) and not image_pref.startswith("ynix:") and "/" in image_pref:
+        defaults["image"] = f"ynix:{image_pref}"
     _apply_prefs(defaults)
     return defaults
 
@@ -353,7 +381,7 @@ def list_gallery(category: str | None = None):
     from pathlib import Path
 
     items: list[dict] = []
-    lib_root = Path.home() / "Documents" / "Nexus"
+    lib_root = NEXUS_HOME
     lib_fingerprints: set[tuple[str, int]] = set()
 
     def _find_cover(folder: Path, stem: str) -> Path | None:
@@ -474,7 +502,7 @@ def get_library_file(kind: str, filename: str):
 
     if kind not in {"music", "videos", "documents"}:
         raise HTTPException(status_code=400, detail="Tipo inválido.")
-    base = (Path.home() / "Documents" / "Nexus" / kind).resolve()
+    base = (NEXUS_HOME / kind).resolve()
     target = (base / filename).resolve()
     if base not in target.parents or not target.is_file():
         raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
@@ -487,7 +515,7 @@ def get_library_cover(kind: str, filename: str):
 
     if kind not in {"music", "videos"}:
         raise HTTPException(status_code=400, detail="Tipo inválido.")
-    base = (Path.home() / "Documents" / "Nexus" / kind / ".covers").resolve()
+    base = (NEXUS_HOME / kind / ".covers").resolve()
     target = (base / filename).resolve()
     if base not in target.parents or not target.is_file():
         raise HTTPException(status_code=404, detail="Capa não encontrada.")
@@ -502,7 +530,7 @@ def fetch_missing_music_covers():
     import urllib.request
     import yt_dlp
 
-    music_dir = Path.home() / "Documents" / "Nexus" / "music"
+    music_dir = NEXUS_HOME / "music"
     if not music_dir.is_dir():
         return {"ok": True, "fetched": 0}
     covers_dir = music_dir / ".covers"
@@ -551,7 +579,7 @@ def preview_gallery_document(source: str, name: str, kind: str | None = None, se
     from pathlib import Path
 
     if source == "library" and kind in {"music", "videos", "documents"}:
-        base = (Path.home() / "Documents" / "Nexus" / kind).resolve()
+        base = (NEXUS_HOME / kind).resolve()
         target = (base / name).resolve()
     elif source == "artifact" and session_id:
         base = settings.artifacts_dir.resolve()
@@ -583,7 +611,7 @@ def delete_gallery_item(body: GalleryDeleteRequest):
     from pathlib import Path
 
     if body.source == "library" and body.kind in {"music", "videos", "documents"}:
-        base = (Path.home() / "Documents" / "Nexus" / body.kind).resolve()
+        base = (NEXUS_HOME / body.kind).resolve()
         target = (base / body.name).resolve()
     elif body.source == "artifact" and body.session_id:
         base = settings.artifacts_dir.resolve()

@@ -1,6 +1,5 @@
 """Eventos de progresso locais à execução da ferramenta."""
 import re
-import sys
 from contextvars import ContextVar
 from typing import Callable
 
@@ -25,48 +24,63 @@ class ImageProgress:
         self.step = 0
         self.buffer = ""
         self.decoding = False
-        self.loaded = 0
-
-    def loading(self, pid: int, size: int) -> bool:
-        """Estima a leitura dos pesos pelo contador de bytes do processo no Windows."""
-        if sys.platform != "win32" or not size or self.step or self.decoding:
-            return False
-        import ctypes
-        from ctypes import wintypes
-
-        kernel = ctypes.WinDLL("kernel32")
-        kernel.OpenProcess.restype = wintypes.HANDLE
-        handle = kernel.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return False
-        try:
-            counters = (ctypes.c_uint64 * 6)()
-            if not kernel.GetProcessIoCounters(wintypes.HANDLE(handle), ctypes.byref(counters)):
-                return False
-            # Leitura repetida do mmap passa do tamanho do arquivo. A barra aqui
-            # indica somente uma estimativa da fase de carregamento, nunca o total.
-            pct = min(70, counters[3] * 65 // size + 5)
-            if pct > self.loaded:
-                self.loaded = pct
-                report("Carregando modelo", pct, "Leitura dos pesos · estimativa")
-                return True
-            return False
-        finally:
-            kernel.CloseHandle(wintypes.HANDLE(handle))
+        self.tensor_total: int | None = None
+        self.completed_tensors = 0
+        self.current_tensor_total = 0
+        self.current_tensor_step = 0
+        self.loading_percent = 0
 
     def feed(self, chunk: bytes) -> None:
-        self.buffer = (self.buffer + chunk.decode(errors="ignore"))[-4096:]
+        self.buffer = (self.buffer + chunk.decode(errors="ignore"))[-8192:]
         for line in re.split(r"[\r\n]", self.buffer):
             if self.decoding:
                 break
+            loading = re.search(r"\bloading\s+(\d+)\s*/\s*(\d+)\s+tensors\b", line, re.I)
+            if loading:
+                phase_total, tensor_total = map(int, loading.groups())
+                if self.current_tensor_total and (
+                    phase_total != self.current_tensor_total or tensor_total != self.tensor_total
+                ):
+                    self.completed_tensors = min(
+                        tensor_total,
+                        self.completed_tensors + self.current_tensor_total,
+                    )
+                    self.current_tensor_step = 0
+                if not self.current_tensor_total or (
+                    phase_total != self.current_tensor_total or tensor_total != self.tensor_total
+                ):
+                    self.current_tensor_total = phase_total
+                    self.tensor_total = tensor_total
+                self._report_loading()
+                continue
+            if re.search(r"\bloading tensors completed\b", line, re.I) and self.current_tensor_total:
+                self.current_tensor_step = self.current_tensor_total
+                self._report_loading()
+                continue
             if re.search(r"decoding (?:first stage|latents?|image)|saving image", line, re.I):
                 self.decoding = True
-                report("Finalizando imagem", 95, "Amostragem concluída")
+                report("Finalizando imagem", None, "Amostragem concluída")
                 break
             for match in re.finditer(r"\b(\d+)\s*/\s*(\d+)\b", line, re.I):
                 current, total = map(int, match.groups())
+                if self.current_tensor_total and total == self.current_tensor_total:
+                    self.current_tensor_step = max(
+                        self.current_tensor_step, min(current, self.current_tensor_total)
+                    )
+                    self._report_loading()
+                    continue
                 if total == self.steps and self.step < current <= total:
                     self.step = current
-                    report("Gerando imagem", min(95, 70 + round(25 * current / total)),
+                    report("Gerando imagem", round(100 * current / total),
                            f"Amostragem · passo {current} de {total}")
         self.buffer = re.split(r"[\r\n]", self.buffer)[-1][-256:]
+
+    def _report_loading(self) -> None:
+        if not self.tensor_total:
+            return
+        loaded = min(self.tensor_total, self.completed_tensors + self.current_tensor_step)
+        percent = round(100 * loaded / self.tensor_total)
+        if percent <= self.loading_percent:
+            return
+        self.loading_percent = percent
+        report("Carregando modelo", percent, f"Pesos do modelo · {loaded}/{self.tensor_total} tensores")

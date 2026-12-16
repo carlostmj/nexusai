@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import shutil
+import socket
 import subprocess
+import time
 import uuid
 import threading
+import urllib.request
 from pathlib import Path
 
 from app.ecosystem.core.contracts import (
@@ -39,6 +43,10 @@ class AudioEngineAdapter(BaseEngineAdapter):
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         self._kokoro = None
         self._voice_lock = threading.Lock()
+        self._whisper_server_lock = threading.Lock()
+        self._whisper_server_process: subprocess.Popen | None = None
+        self._whisper_server_port: int | None = None
+        self._whisper_server_model: Path | None = None
         self.default_tts_model: str | None = None
         self.default_audio_fx_model: str | None = None
 
@@ -126,26 +134,124 @@ class AudioEngineAdapter(BaseEngineAdapter):
                     params={"path": str(f)},
                 )
             )
-        # Voz Neural PT-BR (edge-tts) sempre disponível quando online; fallback local Windows SAPI
-        models.append(
-            ModelCapabilityContract(
-                id="neural-pt-br",
-                name="Voz Neural Natural (PT-BR)",
-                adapter=self.adapter_id,
-                subtitle="Neural · Português do Brasil",
-                capabilities=[CapabilityType.TEXT_TO_SPEECH],
-                inputs=["text"],
-                outputs=["audio"],
-                execution=[ExecutionMode.REMOTE],
-                vram_estimate_mb=0,
-                installed=True,
-                params={"voice": "pt-BR-FranciscaNeural"},
+        if os.name == "nt":
+            models.append(
+                ModelCapabilityContract(
+                    id="system-tts",
+                    name="Voz do Windows (SAPI)",
+                    adapter=self.adapter_id,
+                    subtitle="Local · Windows Speech API",
+                    capabilities=[CapabilityType.TEXT_TO_SPEECH],
+                    inputs=["text"],
+                    outputs=["audio"],
+                    execution=[ExecutionMode.LOCAL],
+                    vram_estimate_mb=0,
+                    installed=True,
+                    params={"engine": "sapi"},
+                )
             )
-        )
         return models
 
     async def unload(self) -> None:
-        return None
+        await asyncio.to_thread(self._stop_whisper_server)
+
+    def _find_whisper_server(self) -> Path | None:
+        server_dir = self.engine_dir / "whisper.cpp"
+        if server_dir.exists():
+            found = next(server_dir.rglob("whisper-server.exe"), None)
+            if found and found.is_file():
+                return found
+        which = shutil.which("whisper-server") or shutil.which("whisper-server.exe")
+        return Path(which) if which else None
+
+    def _ensure_whisper_server(self) -> tuple[subprocess.Popen, int, Path]:
+        with self._whisper_server_lock:
+            process = self._whisper_server_process
+            model = self._whisper_server_model
+            if process and process.poll() is None and model and self._whisper_server_port:
+                return process, self._whisper_server_port, model
+
+            self._stop_whisper_server_locked()
+            server_bin = self._find_whisper_server()
+            models = [m for m in self.list_models() if CapabilityType.SPEECH_TO_TEXT in m.capabilities]
+            if not server_bin or not models:
+                raise RuntimeError("Whisper server ou modelo local não encontrado.")
+
+            model_path = Path(models[0].params["path"]).resolve()
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = int(sock.getsockname()[1])
+            threads = max(2, min(8, (os.cpu_count() or 4) // 2))
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            process = subprocess.Popen(
+                [
+                    str(server_bin), "-m", str(model_path), "-t", str(threads),
+                    "-bo", "1", "-bs", "1", "-nt", "-sns", "--no-gpu",
+                    "--host", "127.0.0.1", "--port", str(port),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            self._whisper_server_process = process
+            self._whisper_server_port = port
+            self._whisper_server_model = model_path
+
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    self._stop_whisper_server_locked()
+                    raise RuntimeError("O servidor local do Whisper encerrou durante a inicialização.")
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=1):
+                        return process, port, model_path
+                except Exception:
+                    time.sleep(0.2)
+
+            self._stop_whisper_server_locked()
+            raise RuntimeError("Tempo esgotado ao preparar o Whisper local.")
+
+    def _stop_whisper_server_locked(self) -> None:
+        process = self._whisper_server_process
+        self._whisper_server_process = None
+        self._whisper_server_port = None
+        self._whisper_server_model = None
+        if process and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
+
+    def _stop_whisper_server(self) -> None:
+        with self._whisper_server_lock:
+            self._stop_whisper_server_locked()
+
+    async def warmup_transcriber(self) -> None:
+        await asyncio.to_thread(self._ensure_whisper_server)
+
+    async def _transcribe_with_server(self, audio_path: Path, language: str) -> str:
+        import httpx
+
+        _, port, _ = await asyncio.to_thread(self._ensure_whisper_server)
+        data = {
+            "language": language,
+            "temperature": "0.0",
+            "temperature_inc": "0.0",
+            "response_format": "json",
+        }
+        async with httpx.AsyncClient(timeout=180) as client:
+            with audio_path.open("rb") as audio_file:
+                response = await client.post(
+                    f"http://127.0.0.1:{port}/inference",
+                    data=data,
+                    files={"file": (audio_path.name, audio_file, "audio/wav")},
+                )
+        response.raise_for_status()
+        result = response.json()
+        return str(result.get("text") or "").strip()
 
     async def _communicate(self, proc, data: bytes | None = None):
         try:
@@ -266,9 +372,25 @@ class AudioEngineAdapter(BaseEngineAdapter):
         except Exception:
             return True
 
-    async def transcribe(self, *, audio_path: Path, language: str = "pt", model_id: str | None = None) -> str:
-        if not await asyncio.to_thread(self._has_speech_vad, audio_path):
+    async def transcribe(
+        self,
+        *,
+        audio_path: Path,
+        language: str = "pt",
+        model_id: str | None = None,
+        fast: bool = False,
+    ) -> str:
+        # Live mode already detects speech in the browser. Running a second VAD
+        # model before Whisper adds latency to every short utterance.
+        if not fast and not await asyncio.to_thread(self._has_speech_vad, audio_path):
             return ""
+        if fast:
+            try:
+                return await self._transcribe_with_server(audio_path, language)
+            except Exception:
+                # Keep transcription available if the persistent server fails
+                # to start or its local HTTP endpoint is unavailable.
+                await asyncio.to_thread(self._stop_whisper_server)
         w_bin = self.find_whisper_binary()
         if w_bin is None:
             raise RuntimeError(
@@ -292,6 +414,10 @@ class AudioEngineAdapter(BaseEngineAdapter):
             language,
             "-nt",
         ]
+        if fast:
+            # Greedy decoding avoids Whisper's default beam search for short,
+            # conversational clips; no model is uploaded or changed.
+            cmd.extend(["-bs", "1", "-bo", "1"])
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -429,7 +555,7 @@ class AudioEngineAdapter(BaseEngineAdapter):
             if m.params.get("engine") != "kokoro" and m.params.get("path", "").endswith(".onnx")
         ]
 
-        if piper_bin and onnx_models and model_id != "neural-pt-br":
+        if piper_bin and onnx_models and (not model_id or any(m.id == model_id for m in onnx_models)):
             filename = f"{art_id}.wav"
             out_path = sess_dir / filename
             chosen = next((m for m in onnx_models if m.id == model_id), onnx_models[0])
@@ -459,36 +585,7 @@ class AudioEngineAdapter(BaseEngineAdapter):
                 metadata={"model_id": chosen.id, "text": text[:200]},
             )
 
-        # Voz Neural Natural PT-BR via edge-tts
-        try:
-            import edge_tts
-
-            filename = f"{art_id}.mp3"
-            out_path = sess_dir / filename
-            voice = "pt-BR-AntonioNeural" if (model_id and "antonio" in model_id.lower()) else "pt-BR-FranciscaNeural"
-            communicate = edge_tts.Communicate(text, voice)
-            await communicate.save(str(out_path))
-            if out_path.exists() and out_path.stat().st_size > 0:
-                self._write_audio_meta(
-                    out_path,
-                    title=text,
-                    subtitle=f"Voz {voice}" + (f" · {emotion}" if emotion else ""),
-                )
-                return ArtifactContract(
-                    id=art_id,
-                    session_id=session_id,
-                    kind=ArtifactKind.AUDIO,
-                    mime_type="audio/mpeg",
-                    filename=filename,
-                    path=str(out_path),
-                    url=f"/api/v1/artifacts/{session_id}/{filename}",
-                    size_bytes=out_path.stat().st_size,
-                    metadata={"model_id": voice, "text": text[:200]},
-                )
-        except Exception:
-            pass
-
-        # Fallback offline Windows SAPI caso esteja sem internet e sem Piper
+        # Fallback local Windows SAPI quando Kokoro ou Piper não estão disponíveis
         filename = f"{art_id}.wav"
         out_path = sess_dir / filename
         escaped = text.replace("'", "''")
@@ -500,6 +597,7 @@ class AudioEngineAdapter(BaseEngineAdapter):
             "$s.Dispose()"
         )
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        report("Sintetizando voz", 10, "Windows Speech API · Local")
         proc = await asyncio.create_subprocess_exec(
             "powershell",
             "-NoProfile",
@@ -514,7 +612,9 @@ class AudioEngineAdapter(BaseEngineAdapter):
             err = (stderr_b or b"").decode("utf-8", errors="replace")[-400:]
             raise RuntimeError(f"Falha ao gerar áudio TTS: {err}")
 
+        report("Montando arquivo de áudio", 95, "Validando WAV")
         self._write_audio_meta(out_path, title=text, subtitle="Voz Sistema")
+        report("Áudio pronto", 100, "WAV verificado")
         return ArtifactContract(
             id=art_id,
             session_id=session_id,

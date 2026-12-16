@@ -43,7 +43,7 @@ As rotas são organizadas pelo FastAPI e expostas em `/api/v1`. Com o servidor a
 
 ## Skills e ferramentas
 
-Cada skill vive numa pasta sob `skills/` e descreve seu escopo em `skill.yaml` e `instructions.md`. O runtime compara a tarefa com o catálogo e pode chamar `search_skills` para descobrir outras skills durante o turno. Skills orientam o agente; ferramentas são as ações executáveis registradas em `backend/app/engines/tools/`.
+Cada skill vive numa pasta sob `skills/` e descreve seu escopo em `skill.yaml` e `instructions.md`. O runtime compara a tarefa com o catálogo e pode chamar `search_skills` para descobrir outras skills durante o turno. Skills orientam o agente; ferramentas são as ações executáveis registradas em `backend/app/engines/tools/` ou por plugins.
 
 Uma ferramenta declara nome, schema de argumentos, categoria e nível de risco. O runtime passa argumentos validados ao handler e publica o andamento/resultado para a UI ou CLI. Ferramentas disponíveis variam conforme configuração, sistema operacional, engines e provedores.
 
@@ -51,7 +51,11 @@ Uma ferramenta declara nome, schema de argumentos, categoria e nível de risco. 
 
 Os provedores de linguagem são registrados no banco local e implementam a interface comum definida em `backend/app/providers/base.py`. Adaptadores OpenAI-compatible permitem conectar runtimes locais e APIs compatíveis. A interface e a CLI compartilham a configuração ativa.
 
+O roteamento de mídia é local-first: chat e visão podem usar o provedor configurado; imagem usa a engine local salvo quando o usuário seleciona explicitamente um modelo Ynix na categoria **Imagem**; áudio, vídeo e 3D usam engines locais. Endpoints configuráveis de vídeo/3D são limitados a loopback, IPs privados/link-local e domínios `.local`. Um `model_id` remoto sugerido pelo LLM não concede autorização para chamar a geração de imagem na nuvem.
+
 O Model Hub administra downloads e instalações de componentes do ecossistema. Modelos pesados e executáveis não fazem parte do clone do código: instale-os pelo Hub ou siga as instruções do fornecedor, considerando memória, espaço e licença do artefato.
+
+Plugins têm seu próprio ciclo de vida em `backend/app/plugins/`: distribuídos pelo sistema em `backend/app/plugins/system/` ou instalados localmente em `Documents/Nexus/plugins/`. O `PluginManager` registra ferramentas no mesmo `ToolRegistry` compartilhado pelo site e pela CLI. Veja o [guia de plugins](PLUGINS.md); engines e plugins são áreas separadas nas Configurações.
 
 ## Persistência
 

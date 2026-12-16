@@ -1,33 +1,34 @@
 id: media_downloader
 name: Download & Conversão de Mídia
-description: Baixa vídeos/músicas da web via yt-dlp (1 ou vários por vez) e converte áudios WAV para MP3 com ffmpeg.
+description: Baixa videos do YouTube em MP4 ou audio em MP3 pelo plugin NexusTube;
+  converte audio WAV para MP3.
 category: media
-version: "2.0.0"
+version: 2.1.0
 priority: 88
 triggers:
-  - "youtube"
-  - "yt-dlp"
-  - "baixa"
-  - "baixe"
-  - "baixar"
-  - "download"
-  - "música"
-  - "musica"
-  - "músicas"
-  - "musicas"
-  - "baixar vídeo"
-  - "baixar video"
-  - "baixa vídeo"
-  - "baixa video"
-  - "baixar música"
-  - "baixar musica"
-  - "baixa música"
-  - "baixa musica"
-  - "download mp3"
-  - "converter mp3"
-  - "wav para mp3"
-  - "converter áudio"
-  - "converter audio"
+- youtube
+- yt-dlp
+- música
+- musica
+- músicas
+- musicas
+- baixar vídeo
+- baixar video
+- baixa vídeo
+- baixa video
+- baixar música
+- baixar musica
+- baixa música
+- baixa musica
+- download mp3
+- converter mp3
+- wav para mp3
+- converter áudio
+- converter audio
+- novas faixas
+- sem repetir musicas
+- mais musicas de
 required_tools:
-  - download_media
-  - convert_audio
+- plugin_nexus_tube_download_youtube_audio
+- plugin_nexus_tube_download_youtube_video
+- convert_audio

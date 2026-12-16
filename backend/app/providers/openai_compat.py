@@ -12,6 +12,7 @@ import httpx
 
 from app.contracts.schemas import ProviderConfigContract
 from app.core.enums import ProviderStatus
+from app.providers.llama_manager import get_model_profile
 from app.providers.base import BaseLLMProvider
 
 
@@ -28,7 +29,19 @@ class OpenAICompatProvider(BaseLLMProvider):
 
     def _requires_strict_roles(self) -> bool:
         mid = (self.config.model_id or "").lower()
-        return "gemma" in mid
+        if "gemma" in mid or not self.config.supports_tools:
+            return True
+        try:
+            return not bool(get_model_profile(self.config.model_id).get("native_tools", True))
+        except Exception:
+            return False
+
+    @staticmethod
+    def _model_supports_tools(model: dict[str, Any], primary: dict[str, Any]) -> bool:
+        value = model.get("supports_tools")
+        if value is None:
+            value = primary.get("supports_tools")
+        return True if value is None else bool(value)
 
     @staticmethod
     def _rate_limit_retry_delay(error_text: str, retry_after: str | None = None) -> float | None:
@@ -52,6 +65,12 @@ class OpenAICompatProvider(BaseLLMProvider):
             return messages
         system_parts: list[str] = []
         convo: list[dict[str, Any]] = []
+        tool_names = {
+            call.get("id"): (call.get("function") or {}).get("name")
+            for message in messages
+            for call in (message.get("tool_calls") or [])
+            if isinstance(call, dict) and call.get("id")
+        }
         for m in messages:
             role = m.get("role", "user")
             content = m.get("content")
@@ -74,9 +93,10 @@ class OpenAICompatProvider(BaseLLMProvider):
             elif role == "tool":
                 norm_role = "user"
                 formatted = text_val
+                tool_name = tool_names.get(m.get("tool_call_id"))
                 try:
                     parsed = json.loads(text_val) if isinstance(text_val, str) else None
-                    if isinstance(parsed, dict) and parsed.get("tool_name") == "web_search":
+                    if tool_name == "web_search" and isinstance(parsed, dict):
                         out_obj = parsed.get("output") or {}
                         results = out_obj.get("results") or []
                         if results:
@@ -89,11 +109,14 @@ class OpenAICompatProvider(BaseLLMProvider):
                             formatted = "\n".join(lines)
                 except Exception:
                     pass
-                text_val = (
-                    f"[Base de Conhecimento da Pesquisa]\n{formatted}\n\n"
-                    "Use EXCLUSIVAMENTE os fatos reais acima para responder em português de forma clara. "
-                    "Se algum detalhe não estiver nos trechos acima, diga que não constava nas fontes consultadas; nunca invente."
-                )
+                if tool_name == "web_search":
+                    text_val = (
+                        f"[Base de Conhecimento da Pesquisa]\n{formatted}\n\n"
+                        "Use apenas os fatos retornados pela pesquisa. Se faltar um detalhe, informe que nao foi encontrado; nao invente."
+                    )
+                else:
+                    text_val = f"[Resultado da ferramenta {tool_name or 'ferramenta local'}]\n{formatted}"
+
             else:
                 norm_role = "user" if role not in ("user", "assistant") else role
 
@@ -162,15 +185,25 @@ class OpenAICompatProvider(BaseLLMProvider):
                         primary = deployments[0] if isinstance(deployments, list) and deployments else {}
                         ctx = m.get("context_window") or primary.get("context_window")
                         max_out = m.get("max_output_tokens") or primary.get("max_output_tokens")
+                        in_p = m.get("input_price_per_1m") if m.get("input_price_per_1m") is not None else primary.get("input_price_per_1m")
+                        out_p = m.get("output_price_per_1m") if m.get("output_price_per_1m") is not None else primary.get("output_price_per_1m")
+                        is_paid = bool(m.get("is_paid")) or ((float(in_p or 0) > 0) or (float(out_p or 0) > 0))
+                        price_label = m.get("price_label") or (
+                            f"Pago · US$ {float(in_p or 0):.2f}/1M in · US$ {float(out_p or 0):.2f}/1M out"
+                            if is_paid
+                            else "Gratuito"
+                        )
                         entry: dict[str, Any] = {
                             "name": m.get("name") or mid,
                             "description": m.get("description") or "",
                             "family": m.get("family") or "chat",
                             "supports_vision": bool(m.get("supports_vision") or primary.get("supports_vision")),
-                            "supports_tools": bool(m.get("supports_tools") or primary.get("supports_tools", True)),
+                            "supports_tools": self._model_supports_tools(m, primary),
                             "supports_reasoning": bool(m.get("supports_reasoning") or primary.get("supports_reasoning")),
-                            "input_price_per_1m": m.get("input_price_per_1m") if m.get("input_price_per_1m") is not None else primary.get("input_price_per_1m"),
-                            "output_price_per_1m": m.get("output_price_per_1m") if m.get("output_price_per_1m") is not None else primary.get("output_price_per_1m"),
+                            "input_price_per_1m": in_p,
+                            "output_price_per_1m": out_p,
+                            "is_paid": is_paid,
+                            "price_label": price_label,
                         }
                         if isinstance(ctx, int) and ctx > 0:
                             entry["context_window"] = ctx
@@ -244,6 +277,9 @@ class OpenAICompatProvider(BaseLLMProvider):
                         if retry_delay is None or attempt >= 2:
                             resp.raise_for_status()
                         retry_delay = min(10.0, retry_delay)
+                    elif 400 <= resp.status_code < 500:
+                        body = (await resp.aread()).decode("utf-8", errors="replace")
+                        raise RuntimeError(f"Bad request to provider ({resp.status_code}): {body[:2000]}")
                     else:
                         resp.raise_for_status()
                         async for line in resp.aiter_lines():

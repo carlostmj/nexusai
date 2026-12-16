@@ -1,1 +1,1 @@
-[SISTEMA] Você criou ou editou arquivos de código, mas ainda não testou nem validou o funcionamento. Execute agora uma validação real via `execute_powershell` ou `execute_python` (ex: lint, sintaxe, testes ou servidor local) e corrija qualquer erro antes de concluir.
+[SISTEMA] Você criou ou editou arquivos de código, mas ainda não testou nem validou o funcionamento. Execute agora uma validação real via `run_project_tests` (Python), `execute_powershell` ou `execute_python` (ex: lint, sintaxe, testes ou servidor local) e corrija qualquer erro antes de concluir.

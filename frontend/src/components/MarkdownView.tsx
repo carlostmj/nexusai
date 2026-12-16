@@ -1,21 +1,43 @@
 import React, { useState } from "react";
-import katex from "katex";
-import "katex/dist/katex.min.css";
+import { useEffect } from "react";
 import { Check, Code2, Copy, Eye, Maximize2, Minimize2, Wrench } from "lucide-react";
 import { AudioPlayer } from "./AudioPlayer";
 import { Model3DPreview } from "./Model3DPreview";
 
-function renderKatexHtml(expr: string, displayMode: boolean): string {
-  try {
-    return katex.renderToString(expr.replace(/\\\$/g, "\\$").trim(), {
-      displayMode,
-      throwOnError: false,
-      strict: false,
-    });
-  } catch {
-    return expr;
+const MathExpression: React.FC<{
+  expr: string;
+  displayMode: boolean;
+  className?: string;
+}> = ({ expr, displayMode, className }) => {
+  const [html, setHtml] = useState(expr);
+
+  useEffect(() => {
+    let current = true;
+    Promise.all([import("katex"), import("katex/dist/katex.min.css")])
+      .then(([{ default: katex }]) => {
+        let rendered = expr;
+        try {
+          rendered = katex.renderToString(expr.replace(/\\\$/g, "\\$").trim(), {
+            displayMode,
+            throwOnError: false,
+            strict: false,
+          });
+        } catch {
+          // Keep the source visible if KaTeX cannot parse a partial expression.
+        }
+        if (current) setHtml(rendered);
+      })
+      .catch(() => {
+        if (current) setHtml(expr);
+      });
+    return () => { current = false; };
+  }, [expr, displayMode]);
+
+  if (displayMode) {
+    return <div className={className} dangerouslySetInnerHTML={{ __html: html }} />;
   }
-}
+  return <span className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+};
 
 function renderInline(text: string): React.ReactNode[] {
   const tokens: React.ReactNode[] = [];
@@ -32,19 +54,21 @@ function renderInline(text: string): React.ReactNode[] {
     if (raw.startsWith("\\(") && raw.endsWith("\\)")) {
       const expr = raw.slice(2, -2);
       tokens.push(
-        <span
+        <MathExpression
           key={key++}
+          expr={expr}
+          displayMode={false}
           className="inline-block align-middle"
-          dangerouslySetInnerHTML={{ __html: renderKatexHtml(expr, false) }}
         />
       );
     } else if (raw.startsWith("$") && raw.endsWith("$") && raw.length >= 2) {
       const expr = raw.slice(1, -1);
       tokens.push(
-        <span
+        <MathExpression
           key={key++}
+          expr={expr}
+          displayMode={false}
           className="inline-block align-middle"
-          dangerouslySetInnerHTML={{ __html: renderKatexHtml(expr, false) }}
         />
       );
     } else if (raw.startsWith("![")) {
@@ -255,10 +279,11 @@ function renderTextSegment(text: string, segKey: number): React.ReactNode {
         const endIdx = afterOpen.indexOf(closeTok);
         const expr = afterOpen.slice(0, endIdx);
         nodes.push(
-          <div
+          <MathExpression
             key={`${segKey}-math-${i}`}
+            expr={expr}
+            displayMode
             className="my-3 overflow-x-auto rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-2.5 text-center"
-            dangerouslySetInnerHTML={{ __html: renderKatexHtml(expr, true) }}
           />
         );
         i++;
@@ -281,10 +306,11 @@ function renderTextSegment(text: string, segKey: number): React.ReactNode {
       }
       if (closed) {
         nodes.push(
-          <div
+          <MathExpression
             key={`${segKey}-math-${i}`}
+            expr={mathLines.join("\n")}
+            displayMode
             className="my-3 overflow-x-auto rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-2.5 text-center"
-            dangerouslySetInnerHTML={{ __html: renderKatexHtml(mathLines.join("\n"), true) }}
           />
         );
       } else {

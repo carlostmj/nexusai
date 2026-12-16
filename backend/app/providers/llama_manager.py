@@ -19,6 +19,7 @@ MODEL_CAPABILITIES: list[tuple[str, str, bool, bool]] = [
     ("minicpm5-1b", "1B · Raciocínio", True, False),
     ("llama-3.2-1b-instruct", "1B · Ultra Rápido", False, False),
     ("gemma-3-1b-it", "1B · Rápido", False, False),
+    ("allam-7b-instruct-preview", "7B · Árabe e Inglês", False, False),
     ("holo1.5-3b", "3B · Visão e OCR", False, True),
     ("qwen2.5-coder-3b-instruct-abliterated", "3B · Código", False, False),
     ("phi-4-mini-instruct", "3.8B · Lógica e Código", False, False),
@@ -32,6 +33,7 @@ MODEL_PROFILES: dict[str, dict[str, Any]] = {
     "minicpm5-1b": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.5, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.15, "native_tools": True},
     "llama-3.2-1b-instruct": {"context_window": 65536, "max_output_tokens": 4096, "temperature": 0.4, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.15, "native_tools": False},
     "gemma-3-1b-it": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.3, "top_p": 0.95, "top_k": 64, "repetition_penalty": 1.15, "native_tools": False},
+    "allam-7b-instruct-preview": {"context_window": 4096, "max_output_tokens": 2048, "temperature": 0.5, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.1, "native_tools": False},
     "holo1.5-3b": {"context_window": 16384, "max_output_tokens": 4096, "temperature": 0.2, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.15, "native_tools": False},
     "qwen2.5-coder-3b-instruct-abliterated": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.2, "top_p": 0.85, "top_k": 40, "repetition_penalty": 1.15, "native_tools": True},
     "phi-4-mini-instruct": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.25, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.12, "native_tools": True},
@@ -189,8 +191,25 @@ def save_custom_model_profile(alias: str, profile: dict[str, Any]) -> dict[str, 
         "threads",
         "n_gpu_layers",
         "cache_type_v",
+        "benchmark",
     }
     clean = {k: v for k, v in profile.items() if k in allowed and v is not None}
+    if isinstance(clean.get("benchmark"), dict):
+        benchmark = clean["benchmark"]
+        clean["benchmark"] = {
+            key: benchmark[key]
+            for key in (
+                "prompt_tokens_per_second",
+                "generation_tokens_per_second",
+                "measured_at",
+                "gpu_name",
+                "context_window",
+                "model_size_mb",
+            )
+            if key in benchmark
+        }
+    else:
+        clean.pop("benchmark", None)
     with SessionLocal() as db:
         row = db.get(LocalModelConfigDB, alias)
         if row is None:
@@ -465,32 +484,39 @@ class LlamaProcessManager:
             "bin_exists": settings.llama_bin_path.exists(),
         }
 
-    def stop(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
+    def stop(self) -> bool:
+        """Stop only the llama-server process owned by this manager."""
+        proc = self._proc
         self._proc = None
         self._active_file = None
+        if proc is None:
+            return False
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        return True
 
-        # Garante liberação da porta 8080 mesmo se iniciada externamente
+    async def _server_model_ids(self) -> list[str]:
+        """Inspect an existing endpoint without assuming ownership of its process."""
         try:
-            out = subprocess.run(
-                ["netstat", "-ano"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            ).stdout
-            for line in out.splitlines():
-                if f":{settings.llama_port} " in line and ("LISTENING" in line or "ESCUTANDO" in line):
-                    pid = line.strip().split()[-1]
-                    if pid.isdigit() and pid != "0":
-                        subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], capture_output=True, timeout=5)
-            subprocess.run(["taskkill", "/IM", "llama-server.exe", "/T", "/F"], capture_output=True, timeout=5)
+            async with httpx.AsyncClient(timeout=1.0) as client:
+                health = await client.get(f"http://127.0.0.1:{settings.llama_port}/health")
+                if health.status_code != 200 or health.json().get("status") != "ok":
+                    return []
+                response = await client.get(f"http://127.0.0.1:{settings.llama_port}/v1/models")
+                if response.status_code != 200:
+                    return []
+                return [
+                    str(item.get("id"))
+                    for item in (response.json().get("data") or [])
+                    if isinstance(item, dict) and item.get("id")
+                ]
         except Exception:
-            pass
+            return []
 
     async def switch_model(self, filename: str, provider_cfg: Any = None) -> dict[str, Any]:
         # Aceita tanto nome com .gguf quanto alias (sem .gguf)
@@ -509,6 +535,19 @@ class LlamaProcessManager:
         threads = str(extra.get("threads", 16))
         flash = "on" if extra.get("flash_attn", True) else "off"
         cache_v = str(extra.get("cache_type_v", "q8_0"))
+
+        managed_running = self._proc is not None and self._proc.poll() is None
+        if not managed_running:
+            external_models = await self._server_model_ids()
+            if external_models:
+                if model_path.stem in external_models:
+                    self._active_file = model_path.name
+                    return {"ok": True, "filename": model_path.name, "alias": model_path.stem, "managed": False}
+                raise RuntimeError(
+                    "An unmanaged llama-server already occupies port "
+                    f"{settings.llama_port} with model(s): {', '.join(external_models)}. "
+                    "Stop or switch that server manually before selecting another model."
+                )
 
         self._switching = True
         try:
@@ -552,7 +591,8 @@ class LlamaProcessManager:
             # Aguarda /health responder ok
             base = f"http://127.0.0.1:{settings.llama_port}"
             async with httpx.AsyncClient(timeout=2.0) as client:
-                for _ in range(90):
+                startup_timeout = max(1, settings.llama_model_start_timeout_seconds)
+                for _ in range(startup_timeout):
                     if self._proc.poll() is not None:
                         raise RuntimeError("llama-server encerrou inesperadamente ao carregar o modelo.")
                     try:

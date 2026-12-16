@@ -39,6 +39,7 @@ import {
   X,
 } from "lucide-react";
 import { CustomSelect } from "./components/CustomSelect";
+import { VoiceInputButton } from "./components/VoiceInputButton";
 import { GlobalMediaPlayerBar } from "./components/GlobalMediaPlayer";
 import { InspectorPanel, type ReasoningToolStep } from "./components/InspectorPanel";
 import { MarkdownView } from "./components/MarkdownView";
@@ -99,6 +100,21 @@ function formatDuration(ms: number): string {
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
   return `${m}m ${s}s`;
+}
+
+type ChatModelSource = "local" | "cloud";
+
+function providerModelSource(provider: ProviderConfig): ChatModelSource {
+  if (provider.provider_type !== "openai_compat") return "local";
+  try {
+    const host = new URL(provider.base_url).hostname.toLowerCase();
+    const isLocal = host === "localhost" || host === "::1" || host.endsWith(".localhost") || host.endsWith(".local") ||
+      /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host);
+    return isLocal ? "local" : "cloud";
+  } catch {
+    return provider.id.toLowerCase().includes("ynix") ? "cloud" : "local";
+  }
 }
 
 function summarizeArgs(raw: string): string {
@@ -228,9 +244,11 @@ function MediaJob({ tool, now }: { tool: LiveToolCard; now: number }) {
         </div>
       </div>
       <div role="progressbar" aria-label={kind} aria-valuenow={percent ?? undefined}
+        aria-valuetext={percent == null ? progress?.stage || "Em andamento" : `${progress?.stage || kind}: ${percent}%`}
         className="mt-3 h-1 overflow-hidden rounded-full bg-white/10">
-        <div className={percent == null ? "h-full animate-pulse rounded-full bg-emerald-400/40" : "h-full bg-emerald-400 transition-all"}
-          style={{ width: percent == null ? "100%" : `${percent}%` }} />
+        {percent == null
+          ? <div className="nexus-progress-indeterminate h-full w-1/3 rounded-full bg-emerald-400/70" />
+          : <div className="h-full bg-emerald-400 transition-all" style={{ width: `${percent}%` }} />}
       </div>
     </div>
   );
@@ -269,7 +287,7 @@ function CopyMsgButton({ text }: { text: string }) {
   );
 }
 
-const VALID_TABS: TabKey[] = ["models", "providers", "hub", "agent", "tools", "skills", "memory", "appearance"];
+const VALID_TABS: TabKey[] = ["models", "providers", "engines", "plugins", "hub", "agent", "tools", "skills", "memory", "appearance"];
 
 function parseRoute(): { view: "chat" | "settings" | "gallery"; sessionId: string | null; tab: TabKey } {
   const path = window.location.pathname;
@@ -317,6 +335,7 @@ export default function App() {
   const [localModels, setLocalModels] = useState<LocalGgufModel[]>([]);
   const [switchingModel, setSwitchingModel] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [chatModelSource, setChatModelSource] = useState<ChatModelSource>("local");
   const [showAllProviderModels, setShowAllProviderModels] = useState(
     () => localStorage.getItem("nexus_show_all_provider_models") === "true"
   );
@@ -502,6 +521,7 @@ export default function App() {
       setOnline(act?.status === "online");
       if (!act) return;
       setActiveProvider(act);
+      setChatModelSource(providerModelSource(act));
       const key = JSON.stringify([act.id, act.model_id, act.status]);
       if (!force && key === lastCatalog.current.key && Date.now() - lastCatalog.current.time < 60000) return;
       if (key !== lastCatalog.current.key) setLocalModels([]);
@@ -521,6 +541,41 @@ export default function App() {
     } finally {
       if (request === metadataRequest.current) setInitialLoading(false);
     }
+  };
+
+  const handleChatModelSource = async (source: ChatModelSource) => {
+    setChatModelSource(source);
+    const candidates = providers.filter((provider) => providerModelSource(provider) === source);
+    const target = candidates.find((provider) => provider.id === activeProvider?.id) ||
+      (source === "cloud"
+        ? candidates.find((provider) => /ynix/i.test(`${provider.id} ${provider.name}`)) || candidates[0]
+        : candidates.find((provider) => provider.provider_type === "llama_cpp") || candidates[0]);
+    if (!target || target.id === activeProvider?.id) return;
+
+    setSwitchingModel(true);
+    setPickerError("");
+    setLocalModels([]);
+    try {
+      // This only changes the active provider and fetches its model catalog.
+      // It does not submit a prompt or run a model completion.
+      const updated = await api.selectModel(target.id, undefined, false);
+      setActiveProvider(updated);
+      setOnline(updated.status === "online");
+      const key = JSON.stringify([updated.id, updated.model_id, updated.status]);
+      lastCatalog.current = { key, time: Date.now() };
+      const catalog = await api.discoverModels(updated.id);
+      if (lastCatalog.current.key === key) setLocalModels(catalog.models || []);
+    } catch (error) {
+      setPickerError(error instanceof Error ? error.message : "Não foi possível carregar os modelos deste provedor.");
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
+  const refreshResourceCatalog = async () => {
+    await loadMetadata();
+    const result = await api.ecosystemCapabilities().catch(() => null);
+    if (result) setEcosystemCaps(result.models || []);
   };
 
   const navigate = (path: string) => {
@@ -1141,9 +1196,14 @@ export default function App() {
           providers={providers}
           localModels={localModels}
           onReloadMetadata={loadMetadata}
+          onResourcesChanged={refreshResourceCatalog}
           systemPrompt={systemPrompt}
           tools={tools}
           skills={skills}
+          onTogglePlugin={async (id, enabled) => {
+            await api.togglePlugin(id, enabled);
+            setTools(await api.listTools());
+          }}
           memories={memories}
           seasonOverride={seasonOverride}
           onChangeSeason={(val) => {
@@ -1430,9 +1490,9 @@ export default function App() {
             <div ref={modelPickerRef} className="relative">
             {modelPickerOpen && (() => {
               const mediaFamilies = new Set(["image", "audio-tts", "audio-stt", "video", "embedding"]);
-              const isLocalProvider = !activeProvider || activeProvider.provider_type === "llama_cpp";
-              const includeEcoLocal = isLocalProvider || showAllProviderModels;
-              const ecoSource = includeEcoLocal ? ecosystemCaps : [];
+              // Media capabilities are independent of the active chat provider. In
+              // particular, keep local engines and explicitly opted-in Ynix images visible.
+              const ecoSource = ecosystemCaps;
               const chatModels = localModels.filter(
                 (m) =>
                   !m.filename.toLowerCase().includes("mmproj") &&
@@ -1448,55 +1508,44 @@ export default function App() {
                 installed: true,
                 isRemote: true,
               });
-              const voiceModels = [
-                ...ecoSource.filter(
-                  (m) => m.capabilities.includes("text-to-speech") || m.capabilities.includes("speech-to-text")
-                ),
-                ...localModels
-                  .filter((m) => ["audio-tts", "audio-stt"].includes((m.family || "").toLowerCase()))
-                  .map((m) => toEcoRemote(m, m.family === "audio-stt" ? "speech-to-text" : "text-to-speech")),
-              ];
-              const imageModels = [
-                ...ecoSource.filter((m) => m.capabilities.includes("text-to-image")),
-                ...localModels
-                  .filter((m) => (m.family || "").toLowerCase() === "image")
-                  .map((m) => toEcoRemote(m, "text-to-image")),
-              ];
-              const visionModels = [
-                ...ecoSource.filter((m) =>
+              const voiceModels = ecoSource.filter(
+                (m) => m.capabilities.includes("text-to-speech") || m.capabilities.includes("speech-to-text")
+              );
+              const imageModels = ecoSource.filter((m) => m.capabilities.includes("text-to-image"));
+              const visionCapabilities = ecoSource.filter((m) =>
                   m.capabilities.some((c) =>
                     ["image-text-to-text", "image-to-text", "document-qa", "object-detection", "image-segmentation", "depth-estimation"].includes(c)
                   )
-                ),
+                );
+              const modelIdentity = (id: string) =>
+                id.trim().toLowerCase().replace(/[-_.](?:iq|q)\d+(?:[_-][a-z0-9]+)*$/i, "");
+              const visionModelIds = new Set(visionCapabilities.map((m) => modelIdentity(m.id)));
+              const visionModels = [
+                ...visionCapabilities,
                 ...localModels
-                  .filter((m) => m.supports_vision && !mediaFamilies.has((m.family || "").toLowerCase()))
+                  .filter(
+                    (m) =>
+                      m.supports_vision &&
+                      !mediaFamilies.has((m.family || "").toLowerCase()) &&
+                      !visionModelIds.has(modelIdentity(m.alias))
+                  )
                   .map((m) => toEcoRemote(m, "image-text-to-text")),
               ];
               const audioFxModels = ecoSource.filter((m) =>
                 m.capabilities.some((c) => ["text-to-audio", "audio-to-audio"].includes(c))
               );
-              const embeddingModels = [
-                ...ecoSource.filter((m) =>
-                  m.capabilities.some((c) => ["feature-extraction", "sentence-similarity", "text-ranking"].includes(c))
-                ),
-                ...localModels
-                  .filter((m) => (m.family || "").toLowerCase() === "embedding")
-                  .map((m) => toEcoRemote(m, "feature-extraction")),
-              ];
+              const embeddingModels = ecoSource.filter((m) =>
+                m.capabilities.some((c) => ["feature-extraction", "sentence-similarity", "text-ranking"].includes(c))
+              );
               const nlpModels = ecoSource.filter((m) =>
                 m.capabilities.some((c) => ["translation", "summarization", "text-classification"].includes(c))
               );
               const model3dList = ecoSource.filter(
                 (m) => m.capabilities.includes("text-to-3d") || m.capabilities.includes("image-to-3d")
               );
-              const videoModels = [
-                ...ecoSource.filter(
-                  (m) => m.capabilities.includes("text-to-video") || m.capabilities.includes("image-to-video")
-                ),
-                ...localModels
-                  .filter((m) => (m.family || "").toLowerCase() === "video")
-                  .map((m) => toEcoRemote(m, "text-to-video")),
-              ];
+              const videoModels = ecoSource.filter(
+                (m) => m.capabilities.includes("text-to-video") || m.capabilities.includes("image-to-video")
+              );
 
               const tabs: Array<{
                 id: "chat" | "vision" | "voice" | "audio_fx" | "image" | "3d" | "video" | "embeddings" | "nlp";
@@ -1516,6 +1565,8 @@ export default function App() {
               ];
 
               const showThinking = modelPickerTab === "chat" && supportsThinking;
+              const localProviderAvailable = providers.some((provider) => providerModelSource(provider) === "local");
+              const cloudProviderAvailable = providers.some((provider) => providerModelSource(provider) === "cloud");
 
               const renderEmpty = (emptyLabel: string) => (
                     <div className="flex flex-col items-start gap-2 rounded-lg border border-white/[0.07] bg-white/[0.02] p-2.5 text-[11px] text-zinc-400">
@@ -1540,16 +1591,29 @@ export default function App() {
               ) => {
                 if (!items.length) return renderEmpty(emptyLabel);
                 const currentPref = ecosystemPrefs[prefKey];
+                const defaultModelId =
+                  prefKey === "voice"
+                    ? items.find((item) => item.capabilities.includes("text-to-speech"))?.id
+                    : prefKey === "image"
+                      ? items.find((item) => item.adapter !== "ynix_cloud" && !item.execution.includes("remote"))?.id
+                      : items.find((item) => !item.execution.includes("remote"))?.id || items[0]?.id;
                 return items.map((m) => {
                   const isTTS = m.capabilities.includes("text-to-speech");
                   const isSelectable = prefKey !== "voice" || isTTS;
-                  const isActivePref =
-                    isSelectable &&
-                    (currentPref
-                      ? currentPref === m.id
-                      : prefKey === "voice"
-                        ? m.id === "kokoro-pf_dora"
-                        : items[0]?.id === m.id);
+                  const isActivePref = isSelectable && (currentPref ? currentPref === m.id : m.id === defaultModelId);
+                  const isProviderModel = Boolean((m as { isRemote?: boolean }).isRemote);
+                  const origin = m.adapter === "ynix_cloud"
+                    ? "NUVEM"
+                    : isProviderModel
+                      ? "PROVEDOR"
+                      : m.execution.includes("remote")
+                        ? "ENDPOINT"
+                        : "LOCAL";
+                  const originClass = origin === "NUVEM"
+                    ? "bg-sky-500/15 text-sky-300"
+                    : origin === "LOCAL"
+                      ? "bg-emerald-500/10 text-emerald-300"
+                      : "bg-white/[0.07] text-zinc-400";
                   if (renamingModelAlias === m.id) {
                     return (
                       <form
@@ -1561,7 +1625,7 @@ export default function App() {
                           const r = await api.ecosystemCapabilities().catch(() => null);
                           if (r) setEcosystemCaps(r.models || []);
                         }}
-                        className="flex h-9 items-center gap-1 rounded-md bg-white/10 px-2"
+                        className="flex h-[27px] items-center gap-1 rounded-md bg-white/10 px-2"
                       >
                         <input
                           autoFocus
@@ -1589,7 +1653,7 @@ export default function App() {
                   return (
                     <div
                       key={m.id}
-                      className={`group flex h-9 w-full items-center justify-between gap-1 rounded-md px-2 text-left text-xs transition-colors ${
+                      className={`group flex h-[27px] w-full items-center justify-between gap-1 rounded-md px-2 text-left text-xs transition-colors ${
                         isActivePref
                           ? "bg-white/10 text-white"
                           : isSelectable
@@ -1634,8 +1698,12 @@ export default function App() {
                         }}
                         className="min-w-0 flex-1 text-left"
                       >
-                        <div className="truncate font-medium">{m.name}</div>
-                        <div className="truncate text-[10px] text-zinc-500">{m.subtitle}</div>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-medium">{m.name}</span>
+                          <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-medium ${originClass}`}>
+                            {origin}
+                          </span>
+                        </div>
                       </button>
                       <div className="flex shrink-0 items-center gap-1">
                         <button
@@ -1714,6 +1782,28 @@ export default function App() {
                       </button>
                     )}
                   </div>
+                  {modelPickerTab === "chat" && (
+                    <div className="mb-1.5 flex shrink-0 items-center gap-1 rounded-lg bg-black/30 p-0.5" aria-label="Origem dos modelos de chat">
+                      <button
+                        type="button"
+                        aria-pressed={chatModelSource === "local"}
+                        disabled={!localProviderAvailable || switchingModel}
+                        onClick={() => void handleChatModelSource("local")}
+                        className={`flex h-7 flex-1 items-center justify-center gap-1 rounded-md text-[11px] transition ${chatModelSource === "local" ? "bg-emerald-500/15 font-medium text-emerald-300" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"} disabled:cursor-not-allowed disabled:opacity-40`}
+                      >
+                        <Cpu className="h-3 w-3" /> Local
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={chatModelSource === "cloud"}
+                        disabled={!cloudProviderAvailable || switchingModel}
+                        onClick={() => void handleChatModelSource("cloud")}
+                        className={`flex h-7 flex-1 items-center justify-center gap-1 rounded-md text-[11px] transition ${chatModelSource === "cloud" ? "bg-sky-500/15 font-medium text-sky-300" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"} disabled:cursor-not-allowed disabled:opacity-40`}
+                      >
+                        <Globe className="h-3 w-3" /> Nuvem
+                      </button>
+                    </div>
+                  )}
                   {pickerError && <div role="alert" className="px-1 text-[11px] text-red-400">{pickerError}</div>}
                   <div key={modelPickerTab} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
                     {modelPickerTab === "chat" && !chatModels.length &&
@@ -1793,6 +1883,14 @@ export default function App() {
                               {ctxBadge && (
                                 <span className="shrink-0 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
                                   {ctxBadge}
+                                </span>
+                              )}
+                              {m.is_paid && (
+                                <span
+                                  className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300"
+                                  title={m.price_label || "Modelo pago"}
+                                >
+                                  Pago
                                 </span>
                               )}
                               {paramBadge && (
@@ -2012,6 +2110,14 @@ export default function App() {
                     <span className="max-w-[74px] truncate sm:max-w-[140px]">
                       {switchingModel ? "Iniciando..." : activeDisplayName}
                     </span>
+                    {activeModelMatch?.is_paid && (
+                      <span
+                        className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300"
+                        title={activeModelMatch.price_label || "Modelo pago"}
+                      >
+                        Pago
+                      </span>
+                    )}
                     {supportsThinking && (
                       <>
                         <span className="hidden text-zinc-600 sm:inline">·</span>
@@ -2101,6 +2207,13 @@ export default function App() {
                     </button>
                   ) : (
                     <>
+                      <VoiceInputButton
+                        disabled={streaming}
+                        onTranscript={(text) => {
+                          setInput((current) => current.trim() ? `${current.trimEnd()} ${text}` : text);
+                          requestAnimationFrame(() => inputRef.current?.focus());
+                        }}
+                      />
                       <button
                         type="button"
                         onClick={() => setLiveModeOpen(true)}

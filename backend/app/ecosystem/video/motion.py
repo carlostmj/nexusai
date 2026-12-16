@@ -3,7 +3,7 @@ import asyncio
 import subprocess
 import tempfile
 from pathlib import Path
-from app.ecosystem.core.deadline import engine_timeout
+from app.ecosystem.core.deadline import current_deadline, engine_timeout
 from app.ecosystem.core.progress import report
 
 
@@ -53,25 +53,30 @@ async def animate(ffmpeg: Path, source: Path, dest: Path, seconds: int,
                            "-n", frames, "-j", "1:1:1", "-f", "%08d.png"]),
                 cwd=model_dir.parent, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+            wait_task = asyncio.create_task(process.wait())
+            stderr_task = asyncio.create_task(process.stderr.read())
             try:
-                while process.returncode is None:
-                    await asyncio.sleep(1)
+                while not wait_task.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(wait_task), timeout=1)
+                    except asyncio.TimeoutError:
+                        pass
                     produced = len(list(outputs.glob("*.png")))
                     report("Interpolando movimento", min(90, 30 + round(60 * produced / max(1, frames))),
                            f"{produced} de {frames} quadros")
                     deadline = current_deadline.get()
                     if deadline and produced:
                         deadline.progress()
-                    if process.returncode is None:
-                        try:
-                            await process.wait()
-                        except asyncio.TimeoutError:
-                            pass
-                _, err = await process.communicate()
-            except (asyncio.CancelledError, asyncio.TimeoutError):
+                await wait_task
+                err = await stderr_task
+            except BaseException:
                 if process.returncode is None:
                     process.kill()
                     await process.wait()
+                for task in (wait_task, stderr_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(wait_task, stderr_task, return_exceptions=True)
                 raise
             if process.returncode:
                 raise RuntimeError(f"RIFE: {err.decode(errors='replace')[-500:]}")

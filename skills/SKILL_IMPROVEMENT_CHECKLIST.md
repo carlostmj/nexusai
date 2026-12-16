@@ -9,6 +9,7 @@ Inventory: 25 skills under skills/<id>/skill.yaml and instructions.md. Official 
 - [x] Add real preconditions, limits, failure handling and validation criteria.
 - [x] Record official/primary references for each domain and recommend research for unknown or changing facts.
 - [x] Run positive selection prompts for all 25 skills plus neutral and collision negative cases.
+- [x] Add regression coverage for generic action collisions: app install vs npm dependencies, media download vs pip packages, and video creation vs installation wording.
 - [x] Create/test Python and Laravel projects through the CLI with YNIX; re-run a project verification through CLI with exit code 0 after fixing Unicode output.
 
 
@@ -220,3 +221,17 @@ Inventory: 25 skills under skills/<id>/skill.yaml and instructions.md. Official 
 - [x] Backend suite after provider/CLI/model-effort changes: 52 passed; one Starlette/httpx deprecation warning.
 - [x] Rate budgets are model/provider-specific: observed Ynix/Groq Qwen cap 5,000; free Ynix/Groq GPT-OSS cap 7,000; paid DeepInfra receives no automatic 8k cap. Retry honors provider wait hints.
 - [x] Reasoning selection no longer changes output-token, context-window, or tool-iteration settings; API effort is sent for supported models only.
+- [x] Local-only interactive CLI project test with Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M: `unittest` ran 2 tests successfully; no dependencies were installed. The agent used one `batch_operations` call followed by `run_project_tests`.
+- [x] Follow-up local CLI correction used a successful batched rewrite and reran both `unittest` tests; methods now match `somar`/`multiplicar`.
+- [x] Local Qwen evaluation through CLI: 2/2 cases passed (real `calculate` tool call and Python skill selection/factual answer).
+- [x] Local-only Web SSE test with the same Qwen: streamed a response and executed `read_file` against an explicitly named repository path; the tool returned the file contents and the run completed.
+- [x] Real NexusTube search-only smoke test: yt-dlp returned 30 Natanzinho search results without downloading media; automated mocked tests cover duplicate skipping and continuing after an unavailable item.
+- [x] NexusTube chat now returns the plugin's verified download/search result directly, so a local model cannot turn an unavailable result into a claimed success; focused plugin suite 9/9 and backend suite 134/134 passed.
+- [x] Local image-to-video generation validated with both FFmpeg motion and RIFE 4.6; both MP4 outputs decoded successfully with local FFmpeg.
+- [x] Local image-to-3D depth relief validated with Depth Anything V2 Small; OBJ has 5,292 vertices, 5,146 faces, and all face indices are in range. This is a relief surface, not a complete object reconstruction.
+- [x] `run_project_tests` now checks explicitly requested top-level Python functions and rejects wildcard imports when the user prohibited them; regression covers failure and corrected pass.
+- [x] Local Qwen CLI created a Python calculator with one batched filesystem call and `run_project_tests`; `unittest` passed 2/2. The interactive run exposed a path-normalization bug that redirected production files into `tests/`; the normalizer now changes test-shaped paths only, with a mixed production/test/README regression.
+- [x] Repeated missing-module API failures now receive targeted repair guidance and stop after the same contract fails twice, avoiding a third write/test cycle. `run_project_tests` accepts UTF-8 BOM source files (`utf-8-sig`); full backend suite passed 138/138 after the current fixes.
+- [ ] Local Qwen project generation still takes about 67 seconds for a small project and emits redundant JSON blocks before the backend consolidates them. More speed and complex-project evidence is needed.
+- [ ] Real YouTube media download and MP3 extraction remain unverified; no third-party audio/video was downloaded during this validation.
+- [ ] Domain-specific interactive workflows for the other skills remain outstanding; a selector smoke test is not end-to-end evidence.

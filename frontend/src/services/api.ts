@@ -1,7 +1,9 @@
 import type {
   ChatMessage,
   LocalGgufModel,
+  ModelRecommendationsResponse,
   MemoryItem,
+  PluginDef,
   ProviderConfig,
   SessionItem,
   SkillDef,
@@ -25,29 +27,24 @@ export const api = {
   health: () => req<{ ok: boolean; assistant: string; provider: ProviderConfig }>("/health"),
   listModels: () => req<ProviderConfig[]>("/models"),
   getHardware: () =>
-    req<{
-      cpu_threads: number;
-      total_ram_gb: number;
-      free_ram_gb: number;
-      gpu_name: string;
-      vram_total_mb: number;
-      recommended: Record<string, any>;
-    }>("/system/hardware"),
+    req<ModelRecommendationsResponse["hardware"]>("/system/hardware"),
+  modelRecommendations: () => req<ModelRecommendationsResponse>("/models/recommendations"),
   discoverModels: (provider_id: string) =>
     req<{ provider_id: string; models: LocalGgufModel[] }>("/models/discover", {
       method: "POST",
       body: JSON.stringify({ provider_id }),
     }),
-  benchmarkModel: (provider_id: string, model_id?: string) =>
+  benchmarkModel: (provider_id: string, model_id?: string, auto_apply = true) =>
     req<{
       ok: boolean;
       error?: string;
+      auto_applied?: boolean;
       best_prompt_tps?: number;
       best_gen_tps?: number;
       recommended?: Record<string, any>;
     }>("/models/benchmark", {
       method: "POST",
-      body: JSON.stringify({ provider_id, model_id }),
+      body: JSON.stringify({ provider_id, model_id, auto_apply }),
     }),
   selectModel: (provider_id: string, model_id?: string, restart_local = false) =>
     req<ProviderConfig>("/models/select", {
@@ -98,6 +95,12 @@ export const api = {
   deleteSession: (id: string) => req<{ ok: boolean }>(`/sessions/${id}`, { method: "DELETE" }),
   getMessages: (id: string) => req<ChatMessage[]>(`/sessions/${id}/messages`),
   listTools: () => req<ToolDef[]>("/tools"),
+  listPlugins: () => req<PluginDef[]>("/plugins"),
+  togglePlugin: (id: string, enabled: boolean) =>
+    req<{ ok: boolean; plugin: PluginDef }>(`/plugins/${encodeURIComponent(id)}/toggle`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
   toggleTool: (name: string, enabled: boolean) =>
     req<{ ok: boolean }>(`/tools/${name}/toggle`, { method: "POST", body: JSON.stringify({ enabled }) }),
   listSkills: () => req<SkillDef[]>("/skills"),
@@ -280,14 +283,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  audioTranscribe: async (wavBlob: Blob, language = "pt") => {
+  audioTranscribe: async (wavBlob: Blob, language = "pt", fast = false) => {
     const fd = new FormData();
     fd.append("file", wavBlob, "voice.wav");
     fd.append("language", language);
+    fd.append("fast", String(fast));
     const resp = await fetch(`${BASE}/audio/transcribe`, { method: "POST", body: fd });
     if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
     return resp.json() as Promise<{ ok: boolean; text: string }>;
   },
+  audioWarmup: () => req<{ ok: boolean; ready: boolean }>("/audio/warmup", { method: "POST" }),
+  audioStop: () => req<{ ok: boolean }>("/audio/stop", { method: "POST" }),
   listGallery: (category?: string) =>
     req<{
       items: Array<{
