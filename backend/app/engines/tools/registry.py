@@ -35,6 +35,9 @@ class ToolRegistry:
     def get(self, name: str) -> RegisteredTool | None:
         return self._tools.get(name)
 
+    def unregister(self, name: str) -> bool:
+        return self._tools.pop(name, None) is not None
+
     def list_definitions(self, only_enabled: bool = False) -> list[ToolDefinitionContract]:
         defs = [t.definition for t in self._tools.values()]
         if only_enabled:

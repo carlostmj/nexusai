@@ -1,4 +1,4 @@
-"""Ynix AI Cloud Ecosystem Adapter (Chat, Imagem FLUX.1 Schnell, Whisper STT)."""
+"""Adaptador de geração de imagens na nuvem da Ynix AI."""
 
 from __future__ import annotations
 
@@ -76,27 +76,6 @@ class YnixCloudAdapter(BaseEngineAdapter):
                                 params={"remote_model": mid},
                             )
                         )
-                ra = client.get(f"{base_url}/v1/audio/models", headers=headers)
-                if ra.status_code == 200:
-                    for item in ra.json().get("data") or []:
-                        mid = item.get("id")
-                        if not mid:
-                            continue
-                        models.append(
-                            ModelCapabilityContract(
-                                id=f"ynix:{mid}",
-                                name=f"{mid} (Ynix)",
-                                adapter=self.adapter_id,
-                                subtitle="Ynix Cloud · STT",
-                                capabilities=[CapabilityType.SPEECH_TO_TEXT],
-                                inputs=["audio"],
-                                outputs=["text"],
-                                execution=[ExecutionMode.REMOTE],
-                                vram_estimate_mb=0,
-                                installed=True,
-                                params={"remote_model": mid},
-                            )
-                        )
         except Exception:
             return list(self._cached_models)
 
@@ -166,20 +145,3 @@ class YnixCloudAdapter(BaseEngineAdapter):
             size_bytes=out_path.stat().st_size,
             metadata={"model_id": model_id, "prompt": prompt[:200]},
         )
-
-    async def transcribe(self, *, audio_path: Path, language: str = "pt", model_id: str = "ynix:groq/whisper-large-v3-turbo") -> str:
-        creds = self._get_creds()
-        if not creds:
-            raise RuntimeError("Provedor Ynix AI não configurado ou sem API key.")
-        base_url, api_key = creds
-        remote_model = model_id.removeprefix("ynix:") or "groq/whisper-large-v3-turbo"
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            with open(audio_path, "rb") as fh:
-                resp = await client.post(
-                    f"{base_url}/v1/audio/transcriptions",
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    files={"file": (audio_path.name, fh, "application/octet-stream")},
-                    data={"model": remote_model, "language": language},
-                )
-            resp.raise_for_status()
-            return str(resp.json().get("text") or "").strip()

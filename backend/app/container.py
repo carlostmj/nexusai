@@ -13,6 +13,7 @@ from app.core.events.bus import EventBus
 from app.engines.skills.loader import SkillRegistry
 from app.engines.tools.builtin import register_builtin_tools
 from app.engines.tools.registry import ToolRegistry
+from app.plugins import PluginManager
 from app.models.db import SessionLocal, init_db
 from app.providers.llama_manager import LlamaProcessManager
 from app.ecosystem.audio import AudioEngineAdapter
@@ -98,6 +99,12 @@ class AppContainer:
         self.skill_registry = SkillRegistry()
         self.tool_registry = ToolRegistry()
         register_builtin_tools(self.tool_registry, skill_registry=self.skill_registry)
+        self.plugin_manager = PluginManager(
+            registry=self.tool_registry,
+            system_dir=settings.system_plugins_dir,
+            developer_dir=settings.plugins_dir,
+            state_path=settings.plugin_state_path,
+        )
         self.event_bus = EventBus()
         self.agent_runtime = AgentRuntime(
             tool_registry=self.tool_registry,

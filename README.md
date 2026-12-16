@@ -11,6 +11,15 @@ Assistente de IA local com interface web e CLI sobre o mesmo backend. O NexusAI 
 - Ferramentas para arquivos, código, pesquisa e operações no Windows, além de recursos de áudio, imagem, vídeo e 3D conforme os motores disponíveis.
 - Model Hub para consultar e baixar componentes compatíveis.
 
+### Roteamento por modalidade
+
+- **Chat e visão:** usam o provedor selecionado, local ou em nuvem.
+- **Geração de imagem:** local por padrão; um modelo Ynix na nuvem só é usado depois de selecionado na categoria **Imagem**.
+- **Áudio (fala e transcrição), vídeo e 3D:** executados por engines locais. Endpoints de 3D/vídeo aceitam apenas `localhost`, IP privado/de loopback ou domínio `.local`.
+- IDs de modelo enviados pelo LLM não ativam provedores de mídia em nuvem. Isso evita chamadas remotas inesperadas; geração de imagem na nuvem depende da preferência salva pelo usuário.
+
+Engines e plugins têm áreas separadas em Configurações. Engines rodam modelos; plugins estendem as ferramentas do agente. Consulte [Plugins](docs/PLUGINS.md) para criar uma extensão local e entender o ciclo de vida.
+
 ## Início rápido no Windows
 
 Requisitos: Windows 10/11, Python 3.11 ou superior e Node.js LTS. O GitHub contém o código-fonte; os bancos locais, credenciais, engines e pesos dos modelos ficam fora do repositório.
@@ -31,9 +40,9 @@ cd ..
 .\scripts\Iniciar-Assistente.bat
 ```
 
-Abra <http://127.0.0.1:8000>. Para uma conversa, configure ou escolha um provedor em **Configurações → Modelos**. Um servidor local, como `llama.cpp`, precisa estar ativo e apontado para a URL correta; provedores remotos precisam de uma chave inserida nas configurações locais.
+Abra <http://127.0.0.1:8000>. Configure o provedor em **Configurações → Provedores** e escolha o modelo no seletor da conversa. Um servidor local, como `llama.cpp`, precisa estar ativo e apontado para a URL correta; provedores remotos precisam de uma chave inserida nas configurações locais.
 
-Mais detalhes: [instalação e configuração](docs/INSTALACAO.md), [CLI](docs/CLI.md), [dados e credenciais](docs/DADOS_E_CREDENCIAIS.md), [arquitetura](docs/NEXUSAI_ECOSYSTEM_ARCHITECTURE.md) e [checklist de implementação](docs/IMPLEMENTATION_CHECKLIST.md).
+Comece pelo [índice da documentação](docs/README.md), que organiza guias de usuário e desenvolvimento por assunto. Para começar agora: [primeiros passos](docs/usuario/00-primeiros-passos.md), [chat e modelos](docs/usuario/01-chat-modelos-visao.md), [engines e mídia](docs/usuario/02-engines-e-midia.md), [CLI](docs/usuario/05-cli.md) ou [solução de problemas](docs/usuario/07-solucao-de-problemas.md).
 
 ## Skills
 

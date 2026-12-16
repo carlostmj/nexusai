@@ -5,11 +5,13 @@ category: system
 version: "1.0.0"
 priority: 95
 triggers:
-  - instalar
-  - instale
-  - instala
   - winget
   - colocar no pc
+  - programa windows
+  - aplicativo windows
+  - instalar software
+  - instalar aplicativo
+  - instalar programa
   - directx
   - direct x
   - anydesk

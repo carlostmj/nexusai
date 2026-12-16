@@ -6,8 +6,11 @@ import ast
 import contextvars
 import difflib
 import html
+import importlib.util
 from itertools import islice
+import json
 import math
+import os
 import operator
 import re
 import subprocess
@@ -36,6 +39,135 @@ USER_AGENT = (
 active_session_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "active_session_id", default=None
 )
+
+
+def _repair_missing_test_import(project_root: Path, output: str) -> dict[str, str] | None:
+    """Repair one unambiguous test reference to a function defined by the project."""
+    missing = re.search(r"NameError: name ['\"]([A-Za-z_]\w*)['\"] is not defined", output)
+    if not missing:
+        return None
+    symbol = missing.group(1)
+    test_match = re.search(r"(?P<path>(?:tests[\\/])[^:\r\n]+\.py):(?P<line>\d+):\s*NameError", output)
+    if test_match:
+        test_rel = Path(test_match.group("path"))
+    else:
+        traceback_match = re.search(
+            r"File ['\"](?P<path>[^'\"]*[\\/]tests[\\/][^'\"]+\.py)['\"], line \d+",
+            output,
+        )
+        if not traceback_match:
+            return None
+        test_rel = Path(traceback_match.group("path"))
+    test_file = (project_root / test_rel).resolve() if not test_rel.is_absolute() else test_rel.resolve()
+    root = project_root.resolve()
+    if not test_file.is_relative_to(root) or not test_file.is_file():
+        return None
+
+    source_matches: list[tuple[Path, str]] = []
+    ignored_dirs = {".git", ".venv", "venv", "__pycache__", "tests", "site-packages"}
+    for source_file in project_root.rglob("*.py"):
+        if any(part.casefold() in ignored_dirs for part in source_file.relative_to(project_root).parts[:-1]):
+            continue
+        try:
+            tree = ast.parse(source_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, SyntaxError):
+            continue
+        if not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == symbol for node in tree.body):
+            continue
+        parts = list(source_file.relative_to(project_root).with_suffix("").parts)
+        if parts and parts[0] == "src":
+            parts = parts[1:]
+        if parts and parts[-1] == "__init__":
+            parts.pop()
+        if not parts or not all(part.isidentifier() for part in parts):
+            continue
+        source_matches.append((source_file, ".".join(parts)))
+        if len(source_matches) > 1:
+            return None
+    if len(source_matches) != 1:
+        return None
+
+    source_file, module = source_matches[0]
+    statement = f"from {module} import {symbol}"
+    try:
+        content = test_file.read_text(encoding="utf-8")
+        tree = ast.parse(content, filename=str(test_file))
+    except (OSError, UnicodeError, SyntaxError):
+        return None
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and any(alias.name == symbol for alias in node.names):
+            return None
+        if isinstance(node, ast.Import) and any(alias.asname == symbol or alias.name.split(".")[0] == symbol for alias in node.names):
+            return None
+
+    lines = content.splitlines(keepends=True)
+    insert_after = 0
+    for index, node in enumerate(tree.body):
+        if index == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            insert_after = node.end_lineno or 0
+            continue
+        if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+            insert_after = node.end_lineno or insert_after
+            continue
+        break
+    lines.insert(insert_after, statement + "\n")
+    test_file.write_text("".join(lines), encoding="utf-8")
+    return {"file": test_file.relative_to(root).as_posix(), "change": statement}
+
+
+def _repair_uncollected_assert_tests(project_root: Path, output: str) -> dict[str, str] | None:
+    """Wrap bare assertions in generated pytest files when pytest collected no tests."""
+    if not re.search(r"\bno tests (?:ran|collected|found)\b", output, re.IGNORECASE):
+        return None
+    root = project_root.resolve()
+    candidates = [*project_root.rglob("tests/test_*.py"), *project_root.glob("test_*.py")]
+    for test_file in candidates[:200]:
+        try:
+            content = test_file.read_text(encoding="utf-8")
+            tree = ast.parse(content, filename=str(test_file))
+        except (OSError, UnicodeError, SyntaxError):
+            continue
+        if any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+            or isinstance(node, ast.ClassDef) and node.name.startswith("Test")
+            for node in tree.body
+        ):
+            continue
+        asserts = [node for node in tree.body if isinstance(node, ast.Assert)]
+        if not asserts:
+            continue
+        first_assert = asserts[0]
+        if any(not isinstance(node, ast.Assert) for node in tree.body[tree.body.index(first_assert):]):
+            continue
+        lines = content.splitlines(keepends=True)
+        start = first_assert.lineno - 1
+        body = lines[start:]
+        if not body or not any(line.strip() for line in body):
+            continue
+        indent_body = [f"    {line}" if line.strip() else line for line in body]
+        prefix = lines[:start]
+        if prefix and prefix[-1].strip():
+            prefix.append("\n")
+        prefix.extend(["\ndef test_generated_assertions():\n", *indent_body])
+        repaired = test_file.resolve()
+        if not repaired.is_relative_to(root):
+            continue
+        test_file.write_text("".join(prefix), encoding="utf-8")
+        return {
+            "file": test_file.relative_to(root).as_posix(),
+            "change": "assert no nivel do modulo encapsulado em test_generated_assertions",
+        }
+    return None
+
+
+def resolve_image_generation_models(preferred: str | None, requested: str | None) -> tuple[str | None, str | None]:
+    """Return (cloud_model, local_model); cloud is allowed only by saved user preference."""
+    preferred_id = str(preferred or "").strip()
+    requested_id = str(requested or "").strip()
+    if preferred_id.startswith("ynix:"):
+        return preferred_id, None
+    local_id = preferred_id or (requested_id if requested_id and not requested_id.startswith("ynix:") else None)
+    return None, local_id
 
 
 def _run_streaming_cmd(cmd: list[str], *, cwd: str, timeout: int) -> tuple[int, str, str]:
@@ -291,8 +423,75 @@ def register_builtin_tools(
             return {"ok": False, "error": f"Pasta não encontrada: {p}"}
         if Path(pattern).anchor or ".." in Path(pattern).parts:
             raise ValueError("Use path para a pasta e pattern para o padrão de busca.")
-        matches = [_rel_display(m) for m in islice(p.rglob(pattern), 101)]
-        return {"ok": True, "path": _rel_display(p), "matches": matches[:100], "has_more": len(matches) > 100}
+        limit = max(1, min(int(args.get("limit", 100)), 100))
+        matches = [_rel_display(m) for m in islice(p.rglob(pattern), limit + 1)]
+        return {"ok": True, "path": _rel_display(p), "matches": matches[:limit], "has_more": len(matches) > limit}
+
+    def batch_operations(args: dict[str, Any]) -> dict[str, Any]:
+        """Agrupa operações seguras de pesquisa e arquivos numa chamada do agente."""
+        operations = args.get("operations")
+        if not isinstance(operations, list) or not operations:
+            return {"ok": False, "error": "Informe uma lista não vazia em operations."}
+        if len(operations) > 30:
+            return {"ok": False, "error": "O lote aceita no máximo 30 operações."}
+        handlers = {
+            "search_files": search_files,
+            "semantic_search": semantic_search_tool,
+            "read_file": read_file,
+            "list_directory": list_directory,
+            "create_directory": create_directory,
+            "write_file": write_file,
+            "edit_file": edit_file,
+        }
+        results: list[dict[str, Any]] = []
+        total_chars = 0
+        for index, operation in enumerate(operations):
+            if not isinstance(operation, dict):
+                results.append({"index": index, "ok": False, "error": "A operação deve ser um objeto."})
+                continue
+            action = str(operation.get("op") or "")
+            handler = handlers.get(action)
+            if handler is None:
+                results.append({"index": index, "op": action, "ok": False,
+                                "error": "Operação não permitida neste lote."})
+                continue
+            payload = {key: value for key, value in operation.items() if key != "op"}
+            try:
+                raw = handler(payload)
+                if not isinstance(raw, dict):
+                    raw = {"result": raw}
+                if action in {"write_file", "edit_file"}:
+                    item = {k: raw[k] for k in ("path", "action", "bytes", "ok", "error") if k in raw}
+                elif action == "read_file":
+                    item = {k: raw[k] for k in ("path", "content", "ok", "error") if k in raw}
+                elif action == "search_files":
+                    item = {k: raw[k] for k in ("path", "matches", "has_more", "ok", "error") if k in raw}
+                else:
+                    item = raw
+                item["ok"] = raw.get("ok") is not False
+                if "content" in item:
+                    item["content"] = str(item["content"])[:5000]
+                if not item.get("path") and isinstance(payload.get("path"), str):
+                    item["path"] = payload["path"]
+                item_size = len(json.dumps(item, ensure_ascii=False))
+                if total_chars + item_size > 24000:
+                    # Mantém o plano em execução, mas reduz o retorno para não
+                    # deixar uma leitura grande cancelar gravações posteriores.
+                    item = {k: item[k] for k in ("path", "action", "ok", "error") if k in item}
+                    item["output_truncated"] = True
+                    item_size = len(json.dumps(item, ensure_ascii=False))
+                    if total_chars + item_size > 24000:
+                        item = {"ok": item.get("ok", False), "output_truncated": True}
+                        item_size = len(json.dumps(item))
+                total_chars += item_size
+                results.append({"index": index, "op": action, **item})
+            except Exception as exc:
+                item = {"index": index, "op": action, "ok": False, "error": str(exc)[:500]}
+                if isinstance(operation.get("path"), str):
+                    item["path"] = operation["path"]
+                results.append(item)
+        failed = sum(not result.get("ok", False) for result in results)
+        return {"ok": failed == 0, "completed": len(results), "failed": failed, "results": results}
 
     def _trim_cmd_output(text: str, limit: int = 3500) -> str:
         clean = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", text or "").strip()
@@ -453,6 +652,184 @@ def register_builtin_tools(
         tree = ast.parse(args["expression"], mode="eval")
         val = _eval(tree.body)
         return {"ok": True, "result": round(val, 8) if isinstance(val, float) and not math.isinf(val) else val}
+
+    def run_project_tests(args: dict[str, Any]) -> dict[str, Any]:
+        project_root = resolve_workspace_path(args.get("path", "."), ws)
+        if not project_root.is_dir():
+            return {"ok": False, "error": f"Pasta do projeto não encontrada: {args.get('path', '.') }"}
+        tests_dir = project_root / "tests"
+        if not tests_dir.is_dir() and not list(project_root.glob("test_*.py")):
+            return {"ok": False, "error": "Não encontrei a pasta tests/ nem arquivos test_*.py no projeto."}
+
+        required_functions = [
+            name for name in args.get("required_module_functions", [])
+            if isinstance(name, str) and name.isidentifier()
+        ]
+        found_functions: set[str] = set()
+        wildcard_files: list[str] = []
+        ignored_dirs = {".git", ".venv", "venv", "__pycache__", "site-packages", "node_modules"}
+        for source_file in project_root.rglob("*.py"):
+            relative = source_file.relative_to(project_root)
+            if any(part.casefold() in ignored_dirs for part in relative.parts[:-1]):
+                continue
+            try:
+                tree = ast.parse(source_file.read_text(encoding="utf-8-sig"), filename=str(source_file))
+            except (OSError, UnicodeError, SyntaxError):
+                continue
+            if "tests" not in {part.casefold() for part in relative.parts[:-1]}:
+                found_functions.update(
+                    node.name for node in tree.body
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                )
+            if any(
+                isinstance(node, ast.ImportFrom)
+                and any(alias.name == "*" for alias in node.names)
+                for node in ast.walk(tree)
+            ):
+                wildcard_files.append(relative.as_posix())
+
+        missing_functions = sorted(set(required_functions) - found_functions)
+        if missing_functions:
+            return {
+                "ok": False,
+                "error": "Contrato de API nÃ£o atendido: faltam funÃ§Ãµes no nÃ­vel do mÃ³dulo: "
+                         + ", ".join(missing_functions)
+                         + ". Defina cada uma fora de classes e teste a importaÃ§Ã£o pÃºblica pedida.",
+                "missing_module_functions": missing_functions,
+            }
+        if args.get("forbid_wildcard_imports") and wildcard_files:
+            return {
+                "ok": False,
+                "error": "ImportaÃ§Ã£o curinga proibida pelo pedido do usuÃ¡rio: "
+                         + ", ".join(sorted(wildcard_files)[:20])
+                         + ". Substitua `import *` por imports explÃ­citos.",
+                "wildcard_import_files": sorted(wildcard_files),
+            }
+
+        env = os.environ.copy()
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        python_paths = [str(project_root), str(project_root / "src")]
+        if env.get("PYTHONPATH"):
+            python_paths.append(env["PYTHONPATH"])
+        env["PYTHONPATH"] = os.pathsep.join(python_paths)
+        requested_framework = str(args.get("framework") or "auto").strip().lower()
+        if requested_framework not in {"auto", "pytest", "unittest"}:
+            return {"ok": False, "error": "framework deve ser auto, pytest ou unittest."}
+        pytest_available = importlib.util.find_spec("pytest") is not None
+        if requested_framework == "pytest" and not pytest_available:
+            return {"ok": False, "framework": "pytest", "error": "pytest não está instalado no ambiente do projeto; nenhuma dependência foi instalada."}
+        if requested_framework == "unittest" or (requested_framework == "auto" and not pytest_available):
+            command = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"]
+            framework = "unittest"
+        else:
+            command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+            framework = "pytest"
+        try:
+            proc = subprocess.run(
+                command,
+                cwd=str(project_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=min(max(int(args.get("timeout", 120)), 1), 300),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except subprocess.TimeoutExpired as exc:
+            return {
+                "ok": False,
+                "framework": framework,
+                "error": "Tempo limite excedido ao validar os testes do projeto.",
+                "stdout": str(exc.stdout or "")[-8000:],
+                "stderr": str(exc.stderr or "")[-8000:],
+            }
+        result = {
+            "ok": proc.returncode == 0,
+            "framework": framework,
+            "exit_code": proc.returncode,
+            "stdout": proc.stdout[-8000:],
+            "stderr": proc.stderr[-8000:],
+        }
+        if framework == "unittest":
+            unittest_output = "\n".join((result["stdout"], result["stderr"]))
+            discovered = re.search(r"\bRan\s+(\d+)\s+tests?\b", unittest_output)
+            if proc.returncode == 0 and (not discovered or int(discovered.group(1)) == 0):
+                result["ok"] = False
+                result["error"] = "unittest terminou sem executar nenhum teste. Verifique tests/ e os nomes test_*.py."
+        auto_repairs: list[dict[str, str]] = []
+        if result["exit_code"] == 5:
+            collection_repair = _repair_uncollected_assert_tests(
+                project_root, "\n".join((result["stdout"], result["stderr"])),
+            )
+            if collection_repair:
+                auto_repairs.append(collection_repair)
+                try:
+                    proc = subprocess.run(
+                        command,
+                        cwd=str(project_root),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        errors="replace",
+                        timeout=min(max(int(args.get("timeout", 120)), 1), 300),
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    return {
+                        "ok": False,
+                        "framework": framework,
+                        "error": "Tempo limite excedido ao validar novamente apos corrigir a coleta dos testes.",
+                        "auto_repairs": auto_repairs,
+                        "stdout": str(exc.stdout or "")[-8000:],
+                        "stderr": str(exc.stderr or "")[-8000:],
+                    }
+                result = {
+                    "ok": proc.returncode == 0,
+                    "framework": framework,
+                    "exit_code": proc.returncode,
+                    "stdout": proc.stdout[-8000:],
+                    "stderr": proc.stderr[-8000:],
+                }
+
+        for _ in range(3):
+            if result["ok"] or not args.get("repair_missing_imports", False):
+                break
+            repair = _repair_missing_test_import(
+                project_root, "\n".join((result["stdout"], result["stderr"])),
+            )
+            if not repair:
+                break
+            auto_repairs.append(repair)
+            try:
+                proc = subprocess.run(
+                    command,
+                    cwd=str(project_root),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=min(max(int(args.get("timeout", 120)), 1), 300),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except subprocess.TimeoutExpired as exc:
+                return {
+                    "ok": False,
+                    "framework": framework,
+                    "error": "Tempo limite excedido ao validar novamente após o reparo do import.",
+                    "auto_repairs": auto_repairs,
+                    "stdout": str(exc.stdout or "")[-8000:],
+                    "stderr": str(exc.stderr or "")[-8000:],
+                }
+            result = {
+                "ok": proc.returncode == 0,
+                "framework": framework,
+                "exit_code": proc.returncode,
+                "stdout": proc.stdout[-8000:],
+                "stderr": proc.stderr[-8000:],
+            }
+        if auto_repairs:
+            result["auto_repairs"] = auto_repairs
+        return result
 
     def list_skills_tool(_: dict[str, Any]) -> dict[str, Any]:
         if skill_registry is None:
@@ -616,13 +993,17 @@ def register_builtin_tools(
                 pass
 
         sid = active_session_var.get() or "default"
-        chosen_img_model = str(model_id or container.image_adapter.default_model_id or "")
-        if chosen_img_model.startswith("ynix:"):
-            report("Gerando imagem na Ynix AI", detail=chosen_img_model.removeprefix("ynix:"))
+        # Cloud generation is opt-in through the saved image preference. Ignore a cloud
+        # model ID guessed by the language model so a chat cannot spend credits silently.
+        cloud_img_model, local_img_model = resolve_image_generation_models(
+            container.image_adapter.default_model_id, model_id
+        )
+        if cloud_img_model:
+            report("Gerando imagem na nuvem", detail=cloud_img_model.removeprefix("ynix:"))
             art = await container.ynix_adapter.generate_image(
                 prompt=prompt,
                 session_id=sid,
-                model_id=chosen_img_model,
+                model_id=cloud_img_model,
                 negative_prompt=negative_prompt,
                 width=max(512, width),
                 height=max(512, height),
@@ -640,7 +1021,7 @@ def register_builtin_tools(
             art = await container.image_adapter.generate(
                 prompt=prompt,
                 session_id=sid,
-                model_id=model_id,
+                model_id=local_img_model,
                 negative_prompt=negative_prompt,
                 width=width,
                 height=height,
@@ -682,10 +1063,9 @@ def register_builtin_tools(
         target = resolve_workspace_path(path, ws)
         if not target.exists():
             return {"ok": False, "error": f"Arquivo de áudio não encontrado: {path}"}
-        if str(model_id or "").startswith("ynix:"):
-            transcript = await container.ynix_adapter.transcribe(audio_path=target, language=language, model_id=str(model_id))
-            return {"ok": True, "transcript": transcript, "language": language}
-        transcript = await container.audio_adapter.transcribe(audio_path=target, language=language, model_id=model_id)
+        # Audio stays local even if an old saved preference still contains a Ynix model ID.
+        local_model_id = None if str(model_id or "").startswith("ynix:") else model_id
+        transcript = await container.audio_adapter.transcribe(audio_path=target, language=language, model_id=local_model_id)
         return {"ok": True, "transcript": transcript, "language": language}
 
     def media_input(raw: str, sid: str) -> Path | None:
@@ -1020,131 +1400,6 @@ def register_builtin_tools(
             "note": "Inclua exatamente o link markdown acima na resposta para exibir e baixar o arquivo.",
         }
 
-    def download_media_tool(args: dict[str, Any]) -> dict[str, Any]:
-        import uuid
-        import yt_dlp
-        from app.ecosystem.hub import media
-
-        url = str(args.get("url") or "").strip()
-        mode = str(args.get("mode") or "audio").strip().lower()
-        count = max(1, min(5, int(args.get("count") or 1)))
-        if not url:
-            return {"ok": False, "error": "Informe uma URL ou o nome da música/vídeo para buscar."}
-        is_direct_url = url.startswith(("http://", "https://"))
-        target_spec = url if is_direct_url else f"ytsearch{count}:{url}"
-        if mode not in {"video", "audio"}:
-            return {"ok": False, "error": "mode deve ser 'video' ou 'audio'."}
-
-        sid = active_session_var.get() or "default"
-        out_dir = settings.artifacts_dir / sid
-        out_dir.mkdir(parents=True, exist_ok=True)
-        import shutil
-        ffmpeg_bin = Path(shutil.which("ffmpeg")) if shutil.which("ffmpeg") else media.installed("ffmpeg", settings.engine_dir, settings.models_dir)
-        report("Baixando mídia da web", detail=f"{count}x {'MP3' if mode == 'audio' else 'MP4'}")
-
-        batch_prefix = f"art_{uuid.uuid4().hex[:8]}"
-        ydl_opts: dict[str, Any] = {
-            "outtmpl": str(out_dir / f"{batch_prefix}_%(autonumber)s.%(ext)s"),
-            "noplaylist": is_direct_url,
-            "quiet": True,
-            "no_warnings": True,
-            "nocolor": True,
-            "writethumbnail": True,
-        }
-        if ffmpeg_bin:
-            ydl_opts["ffmpeg_location"] = str(ffmpeg_bin)
-        if mode == "audio":
-            ydl_opts["format"] = "bestaudio/best"
-            ydl_opts["postprocessors"] = [
-                {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"},
-                {"key": "FFmpegThumbnailsConvertor", "format": "jpg"},
-                {"key": "EmbedThumbnail"},
-                {"key": "FFmpegMetadata"},
-            ]
-        else:
-            ydl_opts["format"] = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
-            ydl_opts["merge_output_format"] = "mp4"
-            ydl_opts["postprocessors"] = [
-                {"key": "FFmpegThumbnailsConvertor", "format": "jpg"},
-            ]
-
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(target_spec, download=True)
-            entries = list(info.get("entries") or []) if isinstance(info, dict) and info.get("entries") else ([info] if isinstance(info, dict) else [])
-            entries = [e for e in entries if e]
-
-        expected_ext = ".mp3" if mode == "audio" else ".mp4"
-        media_files = sorted(
-            p for p in out_dir.glob(f"{batch_prefix}_*{expected_ext}")
-            if p.is_file()
-        )
-        if not media_files:
-            media_files = sorted(
-                p for p in out_dir.glob(f"{batch_prefix}_*.*")
-                if p.is_file() and p.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}
-            )
-        if not media_files:
-            return {"ok": False, "error": "Download não gerou arquivo de mídia."}
-
-        lib_dir = Path.home() / "Documents" / "Nexus" / ("music" if mode == "audio" else "videos")
-        lib_dir.mkdir(parents=True, exist_ok=True)
-        covers_dir = lib_dir / ".covers"
-        covers_dir.mkdir(parents=True, exist_ok=True)
-
-        results: list[dict[str, Any]] = []
-        markdowns: list[str] = []
-        label = "Música baixada" if mode == "audio" else "Vídeo baixado"
-
-        for idx, saved in enumerate(media_files):
-            entry = entries[idx] if idx < len(entries) else {}
-            title = str((entry or {}).get("title") or saved.stem)[:80]
-            safe_title = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", title).strip(" ._") or saved.stem
-            lib_dest = lib_dir / f"{safe_title}{saved.suffix}"
-            shutil.copy2(saved, lib_dest)
-
-            stem_prefix = saved.stem
-            thumb_src = next(
-                (p for p in out_dir.glob(f"{stem_prefix}.*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}),
-                None,
-            )
-            if thumb_src and thumb_src.is_file():
-                shutil.copy2(thumb_src, covers_dir / f"{safe_title}{thumb_src.suffix.lower()}")
-                thumb_src.unlink(missing_ok=True)
-            elif mode == "audio" and ffmpeg_bin:
-                cover_dest = covers_dir / f"{safe_title}.jpg"
-                subprocess.run(
-                    [str(ffmpeg_bin), "-y", "-i", str(lib_dest), "-an", "-vcodec", "copy", str(cover_dest)],
-                    capture_output=True,
-                    timeout=15,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-
-            art_url = f"/api/v1/artifacts/{sid}/{saved.name}"
-            md = f"[{label} ({safe_title}{saved.suffix})]({art_url})"
-            markdowns.append(md)
-            results.append({
-                "title": title,
-                "filename": saved.name,
-                "saved_to": str(lib_dest),
-                "url": art_url,
-                "size_bytes": saved.stat().st_size,
-                "markdown": md,
-            })
-
-        first = results[0]
-        return {
-            "ok": True,
-            "count": len(results),
-            "title": first["title"],
-            "filename": first["filename"],
-            "saved_to": first["saved_to"],
-            "url": first["url"],
-            "size_bytes": first["size_bytes"],
-            "items": results,
-            "markdown": "\n".join(markdowns),
-            "note": "Inclua exatamente os links markdown acima na resposta para exibir os players e botões de download.",
-        }
-
     specs = [
         ("search_tools", "Busca ferramentas disponíveis por palavra-chave e libera seu uso.", "discovery", ToolRiskLevel.LOW, {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}, search_tools_tool),
         ("search_skills", "Busca skills especializadas e instruções operacionais por domínio.", "discovery", ToolRiskLevel.LOW, {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}, search_skills_tool),
@@ -1154,32 +1409,33 @@ def register_builtin_tools(
         ("edit_file", "Substitui um trecho exato de texto em um arquivo na pasta de trabalho atual.", "filesystem", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"path": {"type": "string"}, "target": {"type": "string"}, "replacement": {"type": "string"}}, "required": ["path", "target", "replacement"]}, edit_file),
         ("list_directory", "Lista arquivos e pastas da pasta de trabalho atual.", "filesystem", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}}}, list_directory),
         ("create_directory", "Cria um diretório na pasta de trabalho atual.", "filesystem", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}, create_directory),
-        ("search_files", "Busca arquivos por padrão glob na pasta de trabalho atual.", "filesystem", ToolRiskLevel.LOW, {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}, search_files),
+        ("search_files", "Busca arquivos por padrão glob na pasta de trabalho atual; informe limit para restringir resultados (máximo 100).", "filesystem", ToolRiskLevel.LOW, {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "required": ["pattern"]}, search_files),
+        ("batch_operations", "Agrupa até 30 operações de pesquisa e arquivos numa chamada: search_files, semantic_search, read_file, list_directory, create_directory, write_file e edit_file. Use para várias buscas, criação de diretórios/arquivos ou edições. Executa na ordem informada e reporta o resultado de cada item.", "filesystem", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"operations": {"type": "array", "minItems": 1, "maxItems": 30, "items": {"type": "object", "properties": {"op": {"type": "string", "enum": ["search_files", "semantic_search", "read_file", "list_directory", "create_directory", "write_file", "edit_file"]}, "path": {"type": "string"}, "pattern": {"type": "string"}, "query": {"type": "string"}, "limit": {"type": "integer"}, "content": {"type": "string"}, "target": {"type": "string"}, "replacement": {"type": "string"}}, "required": ["op"]}}}, "required": ["operations"]}, batch_operations),
         ("execute_python", "Executa um script Python na pasta de trabalho atual.", "execution", ToolRiskLevel.HIGH, {"type": "object", "properties": {"code": {"type": "string"}, "timeout": {"type": "integer"}}, "required": ["code"]}, execute_python),
         ("execute_powershell", "Executa um comando PowerShell no Windows.", "execution", ToolRiskLevel.HIGH, {"type": "object", "properties": {"command": {"type": "string"}, "timeout": {"type": "integer"}}, "required": ["command"]}, execute_powershell),
         ("web_search", "Pesquisa na web via DuckDuckGo e retorna títulos, URLs e trechos.", "web", ToolRiskLevel.LOW, {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer"}}, "required": ["query"]}, web_search),
         ("web_fetch", "Baixa uma página web e extrai o texto legível (suporta start_line e end_line para ler por blocos de linhas).", "web", ToolRiskLevel.LOW, {"type": "object", "properties": {"url": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "max_chars": {"type": "integer"}}, "required": ["url"]}, web_fetch),
         ("get_datetime", "Retorna data e hora atuais do sistema.", "utility", ToolRiskLevel.LOW, {"type": "object", "properties": {}}, get_datetime),
         ("calculate", "Calcula uma expressão matemática simples.", "utility", ToolRiskLevel.LOW, {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}, calculate),
+        ("run_project_tests", "Valida um projeto Python na raiz indicada, com cwd e PYTHONPATH do projeto. Aceita framework=auto|pytest|unittest; auto preserva o runner já disponível, mas respeite o framework pedido pelo usuário. Use esta ferramenta para rodar testes; execute_python serve para scripts isolados. Não instala dependências. Informe path da raiz do projeto.", "execution", ToolRiskLevel.HIGH, {"type": "object", "properties": {"path": {"type": "string"}, "framework": {"type": "string", "enum": ["auto", "pytest", "unittest"], "description": "Framework solicitado pelo usuário; use unittest quando ele pedir biblioteca padrão ou nenhum pacote externo."}, "timeout": {"type": "integer"}, "repair_missing_imports": {"type": "boolean"}, "required_module_functions": {"type": "array", "items": {"type": "string"}}, "forbid_wildcard_imports": {"type": "boolean"}}, "required": ["path"]}, run_project_tests),
         ("list_skills", "Lista todas as skills atualmente carregadas no assistente.", "skills", ToolRiskLevel.LOW, {"type": "object", "properties": {}}, list_skills_tool),
         ("create_skill", "Cria e registra uma nova skill especializada em skills/.", "skills", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "description": {"type": "string"}, "instructions": {"type": "string"}, "triggers": {"type": "array", "items": {"type": "string"}}, "required_tools": {"type": "array", "items": {"type": "string"}}, "category": {"type": "string"}, "priority": {"type": "integer"}}, "required": ["id", "name", "description", "instructions"]}, create_skill_tool),
         ("save_memory", "Salva uma informação relevante do usuário (nome, preferências, fatos do projeto) na memória persistente para uso futuro em qualquer conversa.", "memory", ToolRiskLevel.LOW, {"type": "object", "properties": {"content": {"type": "string"}, "category": {"type": "string", "enum": ["identity", "preference", "fact", "project"]}}, "required": ["content"]}, save_memory_tool),
-        ("generate_image", "Gera uma imagem localmente a partir de um prompt em texto usando o Image Engine (/engine/image).", "media", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"prompt": {"type": "string"}, "negative_prompt": {"type": "string"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "steps": {"type": "integer"}, "model_id": {"type": "string"}}, "required": ["prompt"]}, generate_image_tool),
+        ("generate_image", "Gera imagens pelo modelo salvo na preferência de Imagem; seleção local é padrão e Ynix exige seleção explícita.", "media", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"prompt": {"type": "string"}, "negative_prompt": {"type": "string"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "steps": {"type": "integer"}, "model_id": {"type": "string"}}, "required": ["prompt"]}, generate_image_tool),
         ("analyze_image", "Analisa imagens, prints ou documentos (OCR/VQA) usando modelo de visão local multimodal (Qwen3.5-4B / Holo1.5-3B).", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "question": {"type": "string"}, "model_id": {"type": "string"}}, "required": ["path"]}, analyze_image_tool),
         ("text_to_speech", "Converte texto em áudio falado (.wav) usando o Audio Engine (/engine/audio).", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"text": {"type": "string"}, "emotion": {"type": "string", "enum": ["neutro", "animado", "feliz", "brincalhao", "sarcastico", "serio", "calmo", "triste"]}, "model_id": {"type": "string"}}, "required": ["text"]}, text_to_speech_tool),
-        ("transcribe_audio", "Transcreve um arquivo de áudio do workspace para texto usando whisper.cpp.", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "language": {"type": "string"}, "model_id": {"type": "string"}}, "required": ["path"]}, transcribe_audio_tool),
+        ("transcribe_audio", "Transcreve um arquivo de áudio do workspace localmente usando whisper.cpp.", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "language": {"type": "string"}, "model_id": {"type": "string"}}, "required": ["path"]}, transcribe_audio_tool),
         ("generate_3d", "Gera modelos 3D reais (.glb/.obj) a partir de prompt ou image_path usando o 3D Engine (/engine/model3d).", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"prompt": {"type": "string"}, "image_path": {"type": "string"}}}, generate_3d_tool),
         ("generate_video", "Gera vídeo (.mp4) a partir de prompt ou imagem usando o Video Engine (/engine/video).", "media", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"prompt": {"type": "string"}, "image_path": {"type": "string"}, "duration_seconds": {"type": "integer"}}}, generate_video_tool),
         ("detect_speech_segments", "Analisa arquivo WAV via Silero VAD (ONNX) retornando trechos de fala e taxa de voz.", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "model_id": {"type": "string"}}, "required": ["path"]}, detect_speech_segments_tool),
         ("apply_audio_fx", "Aplica efeitos e processamento de áudio (Silero VAD trim, redução de ruído, normalização, eco/reverb, rádio, grave, agudo, pitch, velocidade, volume, fade) via Audio FX + ffmpeg.", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "preset": {"type": "string", "enum": ["limpar_voz", "normalizar", "eco", "radio", "grave", "agudo", "remover_silencio", "lofi"]}, "trim_silence": {"type": "boolean"}, "denoise": {"type": "boolean"}, "normalize": {"type": "boolean"}, "reverb": {"type": "boolean"}, "radio": {"type": "boolean"}, "bass_db": {"type": "number"}, "treble_db": {"type": "number"}, "speed": {"type": "number"}, "pitch_semitones": {"type": "number"}, "volume_db": {"type": "number"}, "fade_in_sec": {"type": "number"}, "fade_out_sec": {"type": "number"}, "output_format": {"type": "string", "enum": ["mp3", "wav"]}}, "required": ["path"]}, apply_audio_fx_tool),
         ("semantic_search", "Busca trechos e arquivos mais relevantes no workspace por relevância semântica/termos.", "filesystem", ToolRiskLevel.LOW, {"type": "object", "properties": {"query": {"type": "string"}, "path": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}, semantic_search_tool),
         ("convert_audio", "Converte arquivos de áudio (ex: WAV para MP3) usando ffmpeg local.", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "format": {"type": "string", "enum": ["mp3", "wav"]}}, "required": ["path"]}, convert_audio_tool),
-        ("download_media", "Baixa vídeos (MP4) ou músicas/áudios (MP3) da web/YouTube via yt-dlp (aceita URL ou nome da música/artista, e count de 1 a 5).", "media", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"url": {"type": "string"}, "mode": {"type": "string", "enum": ["video", "audio"]}, "count": {"type": "integer", "minimum": 1, "maximum": 5}}, "required": ["url"]}, download_media_tool),
     ]
 
-    media_timeouts = {"text_to_speech": 300, "transcribe_audio": 300, "generate_image": 600,
+    media_timeouts = {"run_project_tests": 305, "text_to_speech": 300, "transcribe_audio": 300, "generate_image": 600,
                       "analyze_image": 180, "generate_3d": 300, "generate_video": 300, "detect_speech_segments": 60,
-                      "apply_audio_fx": 300, "convert_audio": 120, "download_media": 300}
+                      "apply_audio_fx": 300, "convert_audio": 120}
     for name, desc, cat, risk, schema, fn in specs:
         if cat == "media":
             from app.ecosystem.core.deadline import MAX_SECONDS

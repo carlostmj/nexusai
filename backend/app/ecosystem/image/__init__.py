@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 import uuid
@@ -19,6 +20,17 @@ from app.ecosystem.core.contracts import (
     ExecutionMode,
     ModelCapabilityContract,
 )
+
+
+def _generation_threads(profile: dict[str, Any] | None = None) -> int:
+    """Avoid oversubscribing CPU helpers while a local diffusion model uses Vulkan."""
+    profile = profile or {}
+    try:
+        requested = profile.get("threads")
+        threads = int(requested) if requested is not None else min(8, os.cpu_count() or 8)
+    except (TypeError, ValueError):
+        threads = min(8, os.cpu_count() or 8)
+    return max(1, min(32, threads))
 
 
 class ImageEngineAdapter(BaseEngineAdapter):
@@ -153,6 +165,8 @@ class ImageEngineAdapter(BaseEngineAdapter):
             str(cfg_scale),
             "-s",
             str(seed),
+            "--threads",
+            str(_generation_threads(prof)),
         ]
         if negative_prompt:
             cmd.extend(["-n", negative_prompt])
@@ -165,21 +179,19 @@ class ImageEngineAdapter(BaseEngineAdapter):
         async with self._generation_lock:
             report("Carregando modelo", detail=chosen.name)
             progress = ImageProgress(max(1, min(50, steps)))
-            report("Carregando modelo", 0, chosen.name)
             proc = await asyncio.create_subprocess_exec(
                 *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                 creationflags=creationflags,
             )
             deadline = current_deadline.get()
             stderr_b = b""
-            size = Path(model_path).stat().st_size
             try:
                 async with asyncio.timeout(engine_timeout(900)):
                     while True:
                         try:
                             chunk = await asyncio.wait_for(proc.stdout.read(4096), 1)
                         except asyncio.TimeoutError:
-                            if progress.loading(proc.pid, size) and deadline:
+                            if deadline:
                                 deadline.progress()
                             continue
                         if not chunk:
@@ -188,7 +200,6 @@ class ImageEngineAdapter(BaseEngineAdapter):
                         if deadline:
                             deadline.progress()
                         progress.feed(chunk)
-                        progress.loading(proc.pid, size)
                     await proc.wait()
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 if proc.returncode is None:

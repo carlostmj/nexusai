@@ -27,14 +27,10 @@ CATALOG = [
          description="Instala o modelo INT8 de 27 MB para criar relevo OBJ a partir de uma imagem na CPU."),
     dict(id="ffmpeg", name="FFmpeg", capabilities=["image-to-video"],
          description="Anima imagens e exporta MP4 usando a CPU. Incluído no pacote imageio-ffmpeg."),
-    dict(id="yt-dlp", name="yt-dlp", github_repo="yt-dlp/yt-dlp",
-         asset_hints=["win_x64"], binary_names=["yt-dlp.exe"],
-         capabilities=["audio-to-audio", "text-to-audio"],
-         description="Baixa vídeos (MP4) e músicas (MP3) diretamente da web em conjunto com o FFmpeg."),
     dict(id=RIFE, name="RIFE 4.6 Vulkan", capabilities=["image-to-video"],
          description="Instala o motor, os pesos e o FFmpeg para interpolar quadros na GPU. Download de 432 MB."),
 ]
-MEDIA_INSTALL_IDS = {DEPTH, "ffmpeg", "yt-dlp", RIFE}
+MEDIA_INSTALL_IDS = {DEPTH, "ffmpeg", RIFE}
 
 
 def ffmpeg_path() -> Path | None:
@@ -58,9 +54,6 @@ def installed(engine_id: str, engines: Path, models: Path) -> Path | None:
         if not all(p.is_file() and p.stat().st_size for p in files):
             return None
         return files[0] if ffmpeg_path() else None
-    if engine_id == "yt-dlp":
-        cand = engines / "yt-dlp" / "yt-dlp.exe"
-        return cand if cand.is_file() else None
     if engine_id == "ffmpeg":
         return ffmpeg_path()
     return None
@@ -117,45 +110,6 @@ async def install(job, engines: Path, models: Path) -> None:
         if proc.returncode or not ffmpeg_path():
             raise RuntimeError("Falha ao instalar FFmpeg. " + err.decode(errors="replace")[-300:])
     if job.engine_id == "ffmpeg":
-        return
-    if job.engine_id == "yt-dlp":
-        spec = {"id": "yt-dlp", "github_repo": "yt-dlp/yt-dlp",
-                "asset_hints": ["win_x64"], "binary_names": ["yt-dlp.exe"]}
-        target = engines / "yt-dlp"
-        target.mkdir(parents=True, exist_ok=True)
-        job.status = "installing"
-        api = f"https://api.github.com/repos/{spec['github_repo']}/releases/latest"
-        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-            response = await client.get(api, headers={"Accept": "application/vnd.github+json"})
-            response.raise_for_status()
-            release = response.json()
-            assets = release.get("assets", [])
-            asset = next((a for a in assets if a.get("name", "").lower() == "yt-dlp.exe"), None)
-            if not asset:
-                asset = next((a for a in assets if "win_x64" in a.get("name", "").lower()
-                              and a.get("name", "").lower().endswith(".exe")), None)
-            if not asset:
-                raise RuntimeError("A release do yt-dlp não contém o executável Windows x64.")
-            job.asset_name = asset["name"]
-            digest = hashlib.sha256()
-            part = target / "yt-dlp.exe.part"
-            async with client.stream("GET", asset["browser_download_url"]) as stream:
-                stream.raise_for_status()
-                total = int(stream.headers.get("content-length") or asset.get("size") or 0)
-                with part.open("wb") as out:
-                    async for chunk in stream.aiter_bytes(262144):
-                        out.write(chunk)
-                        digest.update(chunk)
-                        if total:
-                            job.percent = min(94, out.tell() * 94 / total)
-            if asset.get("digest") and asset["digest"].startswith("sha256:"):
-                if digest.hexdigest() != asset["digest"].split(":", 1)[1]:
-                    part.unlink(missing_ok=True)
-                    raise RuntimeError("A verificação SHA-256 do yt-dlp falhou.")
-            part.replace(target / "yt-dlp.exe")
-            (target / ".version.json").write_text(
-                __import__("json").dumps({"tag": release.get("tag_name"), "asset": asset["name"]}),
-                encoding="utf-8")
         return
     folder = models / "model3d" if job.engine_id == DEPTH else engines
     folder.mkdir(parents=True, exist_ok=True)

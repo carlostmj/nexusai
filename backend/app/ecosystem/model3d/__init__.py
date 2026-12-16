@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from app.ecosystem.core.deadline import engine_timeout
 from app.ecosystem.core.progress import report
+from app.ecosystem.core.local_endpoint import validate_local_endpoint
 
 import httpx
 
@@ -34,7 +35,11 @@ class Model3DEngineAdapter(BaseEngineAdapter):
         base_engine = Path(__file__).resolve().parent
         self.models_dir = models_dir or (base_engine / "models")
         self.artifacts_dir = artifacts_dir or (base_engine / "artifacts")
-        self.remote_endpoint = remote_endpoint or os.environ.get("NEXUS_3D_ENDPOINT") or ""
+        candidate_endpoint = remote_endpoint or os.environ.get("NEXUS_3D_ENDPOINT") or ""
+        try:
+            self.remote_endpoint = validate_local_endpoint(candidate_endpoint)
+        except ValueError:
+            self.remote_endpoint = ""
         self.depth_path = self.models_dir / "depth-anything-v2-small-int8.onnx"
         self.default_model_id = None
         self.models_dir.mkdir(parents=True, exist_ok=True)
@@ -108,14 +113,23 @@ class Model3DEngineAdapter(BaseEngineAdapter):
         payload: dict[str, str] = {"prompt": prompt or ""}
         if image_path and image_path.exists():
             payload["image_base64"] = base64.b64encode(image_path.read_bytes()).decode("ascii")
+        report("Enviando tarefa para engine local", 10, "Aguardando a engine 3D")
         async with httpx.AsyncClient(timeout=engine_timeout(300)) as client:
             resp = await client.post(self.remote_endpoint, json=payload)
             resp.raise_for_status()
-            ctype = (resp.headers.get("content-type") or "").lower()
-            ext = "glb" if ("gltf" in ctype or resp.content[:4] == b"glTF") else "obj"
+            content = resp.content
+        report("Validando modelo retornado", 90, "Verificando GLB/OBJ")
+        if content[:4] == b"glTF":
+            ext = "glb"
+        else:
+            obj_text = content[:65536].decode("utf-8", errors="replace")
+            if not any(line.startswith("v ") for line in obj_text.splitlines()):
+                raise RuntimeError("A engine local não retornou um modelo GLB ou OBJ válido.")
+            ext = "obj"
             filename = f"{art_id}.{ext}"
             out_path = sess_dir / filename
-            out_path.write_bytes(resp.content)
+        out_path.write_bytes(content)
+        report("Modelo 3D pronto", 100, f"Arquivo {ext.upper()} verificado")
         return ArtifactContract(
             id=art_id,
             session_id=session_id,

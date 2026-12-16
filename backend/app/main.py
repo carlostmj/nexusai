@@ -38,7 +38,10 @@ async def lifespan(app: FastAPI):
 
     loop.set_exception_handler(_quiet_win_conn_reset)
     migrate_user_files()
-    yield
+    try:
+        yield
+    finally:
+        await container.audio_adapter.unload()
 
 
 app = FastAPI(

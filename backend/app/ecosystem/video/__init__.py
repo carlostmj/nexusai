@@ -8,6 +8,8 @@ import shutil
 import uuid
 from pathlib import Path
 from app.ecosystem.core.deadline import engine_timeout
+from app.ecosystem.core.local_endpoint import validate_local_endpoint
+from app.ecosystem.core.progress import report
 
 import httpx
 
@@ -33,7 +35,11 @@ class VideoEngineAdapter(BaseEngineAdapter):
         base_engine = Path(__file__).resolve().parent
         self.models_dir = models_dir or (base_engine / "models")
         self.artifacts_dir = artifacts_dir or (base_engine / "artifacts")
-        self.remote_endpoint = remote_endpoint or os.environ.get("NEXUS_VIDEO_ENDPOINT") or ""
+        candidate_endpoint = remote_endpoint or os.environ.get("NEXUS_VIDEO_ENDPOINT") or ""
+        try:
+            self.remote_endpoint = validate_local_endpoint(candidate_endpoint)
+        except ValueError:
+            self.remote_endpoint = ""
         self.default_model_id = None
         self.rife_dir = self.models_dir / "rife-v4.6"
         self.rife_exe = self.models_dir.resolve().parents[1] / "engine/rife-ncnn-vulkan/rife-ncnn-vulkan.exe"
@@ -125,10 +131,16 @@ class VideoEngineAdapter(BaseEngineAdapter):
             }
             if image_path and image_path.exists():
                 payload["image_base64"] = base64.b64encode(image_path.read_bytes()).decode("ascii")
+            report("Enviando tarefa para engine local", 10, "Aguardando a engine de vídeo")
             async with httpx.AsyncClient(timeout=engine_timeout(300)) as client:
                 resp = await client.post(self.remote_endpoint, json=payload)
                 resp.raise_for_status()
-                out_path.write_bytes(resp.content)
+                content = resp.content
+            report("Validando vídeo retornado", 90, "Verificando contêiner MP4")
+            if len(content) < 16 or b"ftyp" not in content[:64]:
+                raise RuntimeError("A engine local não retornou um arquivo MP4 válido.")
+            out_path.write_bytes(content)
+            report("Vídeo pronto", 100, "Arquivo MP4 verificado")
             return ArtifactContract(
                 id=art_id,
                 session_id=session_id,

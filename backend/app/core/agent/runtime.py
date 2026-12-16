@@ -13,6 +13,7 @@ import time
 import urllib.parse
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
 from typing import Any
 from sqlalchemy.orm import Session
 
@@ -31,6 +32,1052 @@ from app.engines.tools.registry import ToolExecutor, ToolRegistry
 from app.models.db import ContextBlockDB
 from app.prompts import load_prompt
 from app.providers.registry import build_provider_client, get_active_provider_config
+
+
+def _user_forbids_command_execution(intent: str) -> bool:
+    """Detect explicit requests to defer command/script execution."""
+    return bool(re.search(
+        r"\b(?:nao|nunca)\s+(?:execute|executar|rode|rodar|inicie|iniciar|use|utilize)\b"
+        r".{0,50}\b(?:testes?|scripts?|programas?)\b"
+        r"|\b(?:nao|nunca)\s+(?:execute|executar|rode|rodar|inicie|iniciar|use|utilize)\b"
+        r".{0,50}\bcomandos?\b(?!\s+(?:powershell|cmd(?:\.exe)?|terminal|shell)\b)"
+        r"|\bsem\s+(?:executar|rodar|iniciar)\b.{0,40}\b(?:comandos?|testes?|scripts?)\b",
+        intent,
+    ))
+
+
+def _user_forbids_powershell_execution(intent: str) -> bool:
+    """Detect a shell-specific restriction without blocking the project test runner."""
+    return bool(re.search(
+        r"\b(?:nao|nunca)\s+(?:execute|executar|rode|rodar|use|utilize)\b"
+        r".{0,50}\b(?:powershell|cmd(?:\.exe)?|terminal|shell)\b",
+        intent,
+    ))
+
+
+def _user_forbids_file_changes(intent: str) -> bool:
+    """Detect explicit read-only instructions while still allowing test execution."""
+    return bool(re.search(
+        r"\b(?:nao|nunca)\s+(?:altere|alterar|modifique|modificar|edite|editar|crie|criar|"
+        r"escreva|escrever|grave|gravar|apague|apagar|remova|remover)\b"
+        r".{0,60}\b(?:arquivos?|pastas?|projeto|codigo|c[oÃ³]digo)\b"
+        r"|\bsem\s+(?:alterar|modificar|editar|escrever|gravar|criar|apagar|remover)\b"
+        r".{0,60}\b(?:arquivos?|pastas?|projeto|codigo|c[oÃ³]digo)\b"
+        r"|\b(?:sem|n[aÃ£]o fa[cÃ§]a)\s+(?:altera[cÃ§][aÃ£]o|mudan[cÃ§]as?|escrita|grava[cÃ§][aÃ£]o|instala[cÃ§][aÃ£]o)\b",
+        intent,
+    ))
+
+
+def _user_forbids_dependency_installation(intent: str) -> bool:
+    return bool(re.search(
+        r"\b(?:nao|nunca)\s+(?:instale|instalar|adicione|adicionar)\b"
+        r".{0,60}\b(?:dependencias?|pacotes?|bibliotecas?|modulos?|requirements?)\b"
+        r"|\bsem\s+(?:instalar|adicionar)\b.{0,60}\b(?:dependencias?|pacotes?|bibliotecas?|modulos?)\b",
+        intent,
+    ))
+
+
+def _is_python_test_file(path: Any) -> bool:
+    normalized_path = str(path or "").replace("\\", "/").casefold()
+    filename = normalized_path.rsplit("/", 1)[-1]
+    return bool(
+        re.search(r"(?:^|/)tests?(?:/|$)", normalized_path)
+        or re.fullmatch(r"test_[^/]+\.py", filename)
+        or re.fullmatch(r"[^/]+_test\.py", filename)
+    )
+
+
+def _is_python_project_request(is_project_request: bool, intent: str, original_message: str) -> bool:
+    """Detect Python project work from natural language or literal .py filenames."""
+    return is_project_request and bool(
+        re.search(r"\b(?:python|pytest|unittest|pyproject)\b|\brun[ _]project[ _]tests\b", intent)
+        or re.search(r"\.py\b", original_message, re.IGNORECASE)
+    )
+
+
+def _is_project_validation_request(intent: str, permission_mode: str) -> bool:
+    return permission_mode != "read_only" and bool(
+        re.search(r"\brun[ _]project[ _]tests\b", intent)
+    )
+
+
+def _is_project_request(intent: str, permission_mode: str) -> bool:
+    if permission_mode == "read_only":
+        return False
+    return bool(re.search(
+        r"\b(?:crie|criar|gere|gerar|monte|montar|faca|inicie|iniciar|suba|subir|rode|rodar|"
+        r"corrija|corrigir|edite|editar|altere|alterar|implemente|implementar|refatore|refatorar|"
+        r"conserte|consertar|valide|validar|teste|testar)\b"
+        r".*\b(?:projeto|sistema|app|aplicacao|site|api|servidor|localhost|arquivo|arquivos|teste|testes)\b"
+        r"|\b(?:inicie|iniciar|rode|rodar|suba|subir)\b.*\blocalhost\b",
+        intent,
+    ))
+
+
+def _is_media_download_request(intent: str, media_skill_active: bool) -> bool:
+    """Route download requests through NexusTube's own search instead of web search."""
+    return media_skill_active and bool(
+        re.search(r"\b(?:baix\w*|download)\b", intent)
+        and re.search(r"\b(?:youtube|music\w*|vid\w*|audio|artista|album|canal)\b", intent)
+    )
+
+
+def _media_search_query(message: str) -> str:
+    """Extract a usable search phrase when the user asked for a download without a URL."""
+    query = re.sub(r"https?://\S+", " ", message or "", flags=re.IGNORECASE)
+    query = re.sub(
+        r"^\s*(?:por favor[, ]*)?(?:baixe|baixar|baixa|download|quero|me traga|pegue)\s+",
+        "", query, flags=re.IGNORECASE,
+    )
+    query = re.sub(r"\b(?:sem|exceto|menos)\s+(?:baixar|repetir|incluir).*$", "", query, flags=re.IGNORECASE)
+    query = re.sub(r"\b(?:que|as?)\s+(?:eu\s+)?ja\s+(?:baixei|tenho).*$", "", query, flags=re.IGNORECASE)
+    query = re.sub(r"\s+", " ", query).strip(" ,.;!?\t\r\n")
+    for _ in range(2):
+        query = re.sub(
+            r"^(?:(?:mais|novas?|outras?|algumas?)\s+)*(?:m[uú]sicas?|faixas?|can[cç][oõ]es?|[aá]udios?)\s+",
+            "", query, flags=re.IGNORECASE,
+        )
+    query = re.sub(r"^(?:mais|novas?|outras?|algumas?)\s+", "", query, flags=re.IGNORECASE)
+    # Requests commonly leave a Portuguese article before an artist name after
+    # the media words have been removed ("musicas do Natanzinho" -> "do Natanzinho").
+    query = re.sub(r"^(?:d[oa]s?|n[oa]s?)\s+", "", query, flags=re.IGNORECASE)
+    return query[:200]
+
+
+def _normalize_media_download_arguments(tool_name: str, arguments: Any, user_message: str) -> Any:
+    """Replace model-invented YouTube URLs with a search based on the user request."""
+    if tool_name not in {
+        "plugin_nexus_tube_download_youtube_audio",
+        "plugin_nexus_tube_download_youtube_video",
+    } or not isinstance(arguments, dict):
+        return arguments
+    user_supplied_url = bool(re.search(
+        r"https?://(?:(?:(?:www|m)\.)?(?:youtube\.com|youtu\.be)|music\.youtube\.com)/\S+",
+        user_message, re.IGNORECASE,
+    ))
+    if user_supplied_url:
+        return arguments
+    normalized = dict(arguments)
+    normalized.pop("url", None)
+    # The user's wording is authoritative. Small local models often replace an
+    # artist/title with a made-up search phrase as well as inventing a video ID.
+    requested_query = _media_search_query(user_message)
+    normalized["query"] = requested_query or str(normalized.get("query") or "").strip()
+    normalized.setdefault("limit", 3)
+    return normalized
+
+
+def _media_download_reply(output: Any, error: str | None = None) -> str:
+    """Build the user-facing result from NexusTube's verified download output."""
+    if not isinstance(output, dict):
+        return f"Não consegui concluir o download: {error or 'o plugin não retornou um resultado válido.'}"
+
+    downloaded = output.get("downloaded")
+    if isinstance(downloaded, list) and downloaded:
+        links = [str(item["markdown"]) for item in downloaded
+                 if isinstance(item, dict) and item.get("markdown")]
+        note = str(output.get("note") or f"{len(downloaded)} arquivo(s) salvo(s) na Galeria.")
+        return "\n".join([*links, note]) if links else note
+
+    # A direct-URL download has a single result rather than the search response list.
+    if output.get("ok") and output.get("markdown"):
+        return str(output["markdown"]) + "\n" + str(output.get("note") or "Arquivo salvo na Galeria.")
+
+    return str(output.get("error") or output.get("note") or error
+               or "O NexusTube não encontrou um arquivo disponível para baixar.")
+
+
+def _normalize_requested_test_paths(
+    tool_name: str, arguments: Any, user_message: str, requested_target: str | None,
+) -> Any:
+    """Place a requested Python test file under the requested project tests/ folder."""
+    if tool_name not in {"write_file", "edit_file", "batch_operations"} or not isinstance(arguments, dict):
+        return arguments
+    explicit = re.search(r"(?:tests?[\\/])?(test_[a-z0-9_]+\.py)", user_message or "", re.IGNORECASE)
+    if not explicit or not requested_target:
+        return arguments
+    expected = f"{requested_target.rstrip('/')}/tests/{explicit.group(1)}"
+
+    def normalize_operation(operation: Any) -> Any:
+        if not isinstance(operation, dict) or operation.get("op") not in {"write_file", "edit_file"}:
+            return operation
+        path = str(operation.get("path") or "").replace("\\", "/")
+        if not _is_python_test_file(path) or path.casefold() == expected.casefold():
+            return operation
+        normalized = dict(operation)
+        normalized["path"] = expected
+        return normalized
+
+    if tool_name == "batch_operations":
+        normalized = dict(arguments)
+        normalized["operations"] = [normalize_operation(item) for item in arguments.get("operations", [])]
+        return normalized
+    return normalize_operation({"op": tool_name, **arguments}) | {key: value for key, value in arguments.items() if key != "op"}
+
+
+def _normalize_batch_file_aliases(arguments: Any) -> Any:
+    """Repair common local-model aliases in batched filesystem operations."""
+    if not isinstance(arguments, dict) or not isinstance(arguments.get("operations"), list):
+        return arguments
+    normalized = dict(arguments)
+    operations = []
+    for item in arguments["operations"]:
+        if not isinstance(item, dict):
+            operations.append(item)
+            continue
+        operation = dict(item)
+        op = operation.get("op")
+        path = operation.get("path")
+        target = operation.get("target")
+        if op == "create_directory":
+            directory = path or target
+            if isinstance(directory, str):
+                clean = directory.rstrip("\\/")
+                suffix = PurePosixPath(clean.replace("\\", "/")).suffix
+                if suffix:
+                    directory = str(PurePosixPath(clean.replace("\\", "/")).parent)
+                    if directory == "." and clean.startswith((".\\", "./")):
+                        directory = "."
+                operation = {"op": "create_directory", "path": directory}
+        elif op in {"write_file", "edit_file"} and not path and isinstance(target, str):
+            content = operation.get("content")
+            if isinstance(content, str):
+                operation = {"op": "write_file", "path": target, "content": content}
+        elif op in {"read_file", "list_directory", "search_files", "semantic_search"} and not path:
+            if isinstance(target, str):
+                operation["path"] = target
+                operation.pop("target", None)
+        operations.append(operation)
+    normalized["operations"] = operations
+    return normalized
+
+
+def _normalize_tool_arguments(tool_name: str, arguments: Any) -> Any:
+    """Normalize common model-generated argument aliases to the registered tool schema."""
+    if tool_name != "run_project_tests" or not isinstance(arguments, dict):
+        return arguments
+    normalized = dict(arguments)
+    if not normalized.get("path"):
+        for alias in ("project_folder", "project_path", "project_directory", "directory"):
+            value = normalized.get(alias)
+            if isinstance(value, str) and value.strip():
+                normalized["path"] = value.strip()
+                break
+    for alias in ("project_folder", "project_path", "project_directory", "directory"):
+        normalized.pop(alias, None)
+    return normalized
+
+
+def _tool_call_mutates_files(tool_name: str, raw_arguments: Any) -> bool:
+    """Identify direct and batched file mutations before running a tool call."""
+    if tool_name in {"write_file", "edit_file", "create_directory", "execute_python", "execute_powershell", "windows_package", "hyper_v"}:
+        return True
+    try:
+        arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+    except (TypeError, json.JSONDecodeError):
+        return False
+    if tool_name == "batch_operations" and isinstance(arguments, dict):
+        return any(
+            isinstance(operation, dict)
+            and operation.get("op") in {"create_directory", "write_file", "edit_file"}
+            for operation in arguments.get("operations", [])
+        )
+    return False
+
+
+def _tool_call_requests_install(tool_name: str, raw_arguments: Any) -> bool:
+    """Detect operating-system or application installation calls before execution."""
+    if tool_name in {"windows_package", "install_engine", "install_plugin", "hyper_v"}:
+        return True
+    if tool_name not in {"execute_powershell", "execute_python"}:
+        return False
+    try:
+        arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+    except (TypeError, json.JSONDecodeError):
+        return False
+    if not isinstance(arguments, dict):
+        return False
+    command = str(arguments.get("command") or arguments.get("code") or "")
+    return bool(re.search(
+        r"(?i)(?:\bwinget\s+install\b|\bchoco\s+install\b|\bscoop\s+install\b|"
+        r"\b(?:msiexec|start-process)\b.{0,80}\binstall\b|"
+        r"\b(?:apt(?:-get)?|brew|dnf|yum)\s+install\b)",
+        command,
+    ))
+
+
+def _tool_call_installs_dependencies(tool_name: str, raw_arguments: Any) -> bool:
+    """Detect package installation attempts without treating test execution as install."""
+    if tool_name in {"windows_package", "install_engine", "install_plugin", "hyper_v"}:
+        return True
+    if tool_name not in {"execute_powershell", "execute_python"}:
+        return False
+    try:
+        arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+    except (TypeError, json.JSONDecodeError):
+        return False
+    if not isinstance(arguments, dict):
+        return False
+    command = str(arguments.get("command") or arguments.get("code") or "")
+    return bool(re.search(
+        r"(?i)(?:\bpip(?:3)?\s+install\b|\bpython\s+-m\s+pip\s+install\b|"
+        r"\b(?:npm|pnpm|yarn)\s+(?:install|add)\b|\b(?:composer|cargo)\s+(?:install|add)\b)",
+        command,
+    ))
+
+
+def _requested_test_framework(user_message: str) -> str | None:
+    """Honor an explicitly requested test runner without matching names in paths."""
+    message = (user_message or "").casefold()
+    explicit_framework = re.search(r"\bframework\s*[:=]?\s*(unittest|pytest)\b", message)
+    if explicit_framework:
+        return explicit_framework.group(1)
+    natural_language = re.sub(r"[a-z]:\\[^\s,;]+|/(?:[^\s,;]+)", " ", message)
+    asks_unittest = bool(re.search(
+        r"\b(?:unittest|biblioteca padr[a?]o|sem depend[e?]ncias externas)\b", natural_language
+    ))
+    asks_pytest = bool(re.search(
+        r"\b(?:use|usar|utilize|utilizar|prefira|preferir|devem usar)\s+(?:o\s+)?pytest\b",
+        natural_language,
+    ))
+    if asks_unittest:
+        return "unittest"
+    if asks_pytest:
+        return "pytest"
+    return None
+
+
+def _requested_module_functions(message: str) -> list[str]:
+    """Extract explicit function signatures even when an input has damaged accents."""
+    raw_message = message or ""
+    ignored = {
+        "de", "do", "da", "com", "para", "que", "e", "print", "open", "len",
+        "str", "int", "float", "list", "dict", "set", "tuple", "range",
+    }
+    names = re.findall(r"\b([a-z_]\w*)\s*\(", raw_message, flags=re.IGNORECASE)
+    return list(dict.fromkeys(name for name in names if name.casefold() not in ignored))
+
+
+def _user_forbids_wildcard_imports(message: str) -> bool:
+    """Detect explicit requests to avoid Python wildcard imports."""
+    raw_message = message or ""
+    return bool(re.search(
+        r"\bsem\s+import\s*\*|"
+        r"\b(?:nao|n.{0,3}o|nunca|evite|evitar|proibido|proiba|use)\b.{0,60}\bimport\s*\*|"
+        r"\bimport\s*\*.{0,40}\b(?:nao|n.{0,3}o|nunca|evite|evitar)",
+        raw_message, flags=re.IGNORECASE,
+    ))
+
+
+def _extract_direct_arithmetic_expression(message: str) -> str | None:
+    """Recognize one explicit two-operand calculation without interpreting dates or paths."""
+    number = r"(-?\d+(?:[.,]\d+)?)"
+    raw = (message or "").strip()
+    normalized = normalize(raw)
+    math_framing = bool(re.search(r"\b(?:quanto|calcule|calcular|resultado)\b", normalized))
+    plain_word_expression = bool(re.fullmatch(
+        r"\s*" + number + r"\s*(?:vezes|mais|menos|multiplicado\s+por|dividido\s+por)\s*" + number + r"\s*[?!.]?\s*",
+        normalized,
+    ))
+    word_match = re.search(
+        number + r"\s*(vezes|mais|menos|multiplicado\s+por|dividido\s+por)\s*" + number,
+        normalized,
+    )
+    if word_match and (math_framing or plain_word_expression):
+        left, operator_word, right = word_match.groups()
+        operator_symbol = {
+            "vezes": "*", "mais": "+", "menos": "-",
+            "multiplicado por": "*", "dividido por": "/",
+        }[operator_word]
+        return f"{left.replace(',', '.')} {operator_symbol} {right.replace(',', '.')}"
+
+    symbol_pattern = number + r"\s*([+*×÷/\-]|x)\s*" + number
+    match = re.search(symbol_pattern, raw, re.IGNORECASE)
+    if not match:
+        return None
+    left, operator_symbol, right = match.groups()
+    compact_expression = bool(re.fullmatch(r"\s*" + symbol_pattern + r"\s*[?!.]?\s*", raw, re.IGNORECASE))
+    if not math_framing and not compact_expression:
+        return None
+    if operator_symbol in {"/", "-"} and not math_framing:
+        spaced_operator = bool(re.search(rf"\s{re.escape(operator_symbol)}\s", raw))
+        if not compact_expression or not spaced_operator:
+            return None
+    if operator_symbol in {"×", "x", "X"}:
+        operator_symbol = "*"
+    elif operator_symbol == "÷":
+        operator_symbol = "/"
+    return f"{left.replace(',', '.')} {operator_symbol} {right.replace(',', '.')}"
+
+
+def _requested_relative_target(message: str) -> str | None:
+    match = re.search(
+        r"\b(?:em|no|na|para|dentro de)\s+(?:(?:projeto|pasta|diret[oÃ³]rio)\s+)?"
+        r"((?:scratch|workspace)(?:[/\\][a-z0-9_.-]+)+)",
+        message,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    # The path often ends at sentence punctuation ("scratch/app."). Trailing
+    # dots are not valid Windows directory suffixes and must not enter target.
+    return match.group(1).rstrip(".,;:!?").replace("\\", "/") or None
+
+
+def _requested_target_from_root(root: Path) -> str | None:
+    """Create a stable scratch alias that the file tools map to an explicit absolute folder."""
+    name = root.name.strip()
+    if not name or name in {".", ".."}:
+        return None
+    return f"scratch/{name}"
+
+
+def _rebase_requested_paths(tool_name: str, arguments: dict[str, Any], target: str | None) -> dict[str, Any]:
+    """Keep relative file operations inside the exact scratch/workspace path requested."""
+    if not target or not isinstance(arguments, dict):
+        return arguments
+    root = target.split("/", 1)[0].casefold()
+
+    def rebase(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        path = value.replace("\\", "/")
+        if re.match(r"^[A-Za-z]:/", path) or path.startswith("/"):
+            return value
+        path = re.sub(r"^(?:\./)+", "", path).strip("/")
+        if ".." in path.split("/"):
+            return value
+        folded = path.casefold()
+        target_folded = target.casefold()
+        if folded == target_folded:
+            return target
+        if folded == root:
+            return target
+        target_name = target.rsplit("/", 1)[-1]
+
+        def append_to_target(suffix: str) -> str:
+            parts = [part for part in suffix.strip("/").split("/") if part and part != "."]
+            while parts and parts[0].casefold() in {target_name.casefold(), "projeto", "project"}:
+                parts.pop(0)
+            return f"{target}/{('/'.join(parts))}" if parts else target
+
+        if folded.startswith(target_folded + "/"):
+            return append_to_target(path[len(target):])
+        if folded.startswith(root + "/"):
+            return append_to_target(path[len(root):])
+        if folded == target_name.casefold():
+            return target
+        if folded.startswith(target_name.casefold() + "/"):
+            path = path[len(target_name):].lstrip("/")
+        return append_to_target(path)
+
+    result = dict(arguments)
+    if tool_name == "batch_operations":
+        operations = result.get("operations")
+        if isinstance(operations, list):
+            result["operations"] = [
+                {**op, "path": rebase(op.get("path"))}
+                if isinstance(op, dict) and "path" in op else op
+                for op in operations
+            ]
+    elif tool_name in {"create_directory", "write_file", "edit_file", "read_file", "list_directory", "search_files", "semantic_search", "run_project_tests"}:
+        if "path" in result:
+            result["path"] = rebase(result["path"])
+    return result
+
+
+def _quote_fallback_json_keys(source: str) -> str:
+    """Quote bare object keys emitted by local models, without touching string values."""
+    out: list[str] = []
+    index = 0
+    in_string = False
+    escaped = False
+    while index < len(source):
+        char = source[index]
+        if in_string:
+            out.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            out.append(char)
+            index += 1
+            continue
+        out.append(char)
+        index += 1
+        if char not in "{,":
+            continue
+        whitespace_start = index
+        while index < len(source) and source[index].isspace():
+            index += 1
+        key_match = re.match(r"[A-Za-z_][A-Za-z0-9_-]*", source[index:])
+        if not key_match:
+            out.append(source[whitespace_start:index])
+            continue
+        key = key_match.group(0)
+        after_key = index + len(key)
+        colon = after_key
+        while colon < len(source) and source[colon].isspace():
+            colon += 1
+        if colon >= len(source) or source[colon] != ":":
+            out.append(source[whitespace_start:index])
+            continue
+        out.extend((source[whitespace_start:index], '"', key, '"'))
+        index = after_key
+    return "".join(out)
+
+
+def _repair_fallback_json(source: str) -> str:
+    """Repair common local-model JSON mistakes without changing ordinary string values."""
+    source = re.sub(
+        r'("(?:content|command|prompt)"\s*:\s*)"""([\s\S]*?)"""',
+        lambda match: match.group(1) + json.dumps(match.group(2), ensure_ascii=False),
+        source,
+    )
+    source = re.sub(
+        r'(:\s*)`([^`]*)`(?=\s*[,}\]])',
+        lambda match: match.group(1) + json.dumps(match.group(2), ensure_ascii=False),
+        source,
+    )
+    source = _quote_fallback_json_keys(source)
+    return re.sub(r'\\(?!["\\/bfnrtu])', r"\\\\", source)
+
+
+def _tool_call_signature(
+    tool_name: str, raw_arguments: Any, requested_target: str | None = None
+) -> tuple[str, str]:
+    """Canonicalize equivalent tool arguments to prevent model retry loops."""
+    try:
+        arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+    except (TypeError, json.JSONDecodeError):
+        arguments = raw_arguments
+    if not isinstance(arguments, dict):
+        return tool_name, str(raw_arguments)
+    arguments = _normalize_tool_arguments(tool_name, arguments)
+    if not isinstance(arguments, dict):
+        return tool_name, str(raw_arguments)
+    if requested_target:
+        arguments = _rebase_requested_paths(tool_name, arguments, requested_target)
+    arguments = dict(arguments)
+
+    def canonical_path(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        normalized = re.sub(r"[\\/]+", "/", value.strip())
+        normalized = re.sub(r"^(?:\./)+", "", normalized)
+        return normalized.casefold()
+
+    if tool_name in {"create_directory", "write_file", "edit_file", "read_file", "list_directory", "search_files", "semantic_search", "run_project_tests"}:
+        if "path" in arguments:
+            arguments["path"] = canonical_path(arguments["path"])
+    elif tool_name == "batch_operations":
+        operations = arguments.get("operations")
+        if isinstance(operations, list):
+            arguments["operations"] = [
+                {**operation, "path": canonical_path(operation.get("path"))}
+                if isinstance(operation, dict) and "path" in operation else operation
+                for operation in operations
+            ]
+    elif tool_name == "execute_powershell" and isinstance(arguments.get("command"), str):
+        command = arguments["command"].replace("/", "\\")
+        command = re.sub(r"\\+", r"\\", command)
+        arguments["command"] = re.sub(r"\s+", " ", command).strip().casefold()
+    return tool_name, json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _runtime_call_signature(
+    tool_name: str,
+    raw_arguments: Any,
+    requested_target: str | None,
+    *,
+    repair_project_imports: bool = False,
+) -> tuple[str, str]:
+    """Canonicalize the same arguments used immediately before tool execution."""
+    try:
+        arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+    except (TypeError, json.JSONDecodeError):
+        arguments = raw_arguments
+    if tool_name == "run_project_tests" and repair_project_imports and isinstance(arguments, dict):
+        arguments = dict(arguments)
+        arguments.setdefault("repair_missing_imports", True)
+    return _tool_call_signature(tool_name, arguments, requested_target)
+
+
+def _consolidate_fallback_filesystem_calls(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert legacy single-file fallback calls into one ordered batch call."""
+    file_tools = {
+        "search_files", "semantic_search", "read_file", "list_directory",
+        "create_directory", "write_file", "edit_file",
+    }
+    operations: list[dict[str, Any]] = []
+    other_calls: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for call in calls:
+        function = call.get("function") or {}
+        name = function.get("name")
+        if name == "batch_operations":
+            try:
+                args = json.loads(function.get("arguments") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                other_calls.append(call)
+                continue
+            candidates = args.get("operations") if isinstance(args, dict) else None
+            if not isinstance(candidates, list):
+                other_calls.append(call)
+                continue
+        elif name in file_tools:
+            try:
+                args = json.loads(function.get("arguments") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                other_calls.append(call)
+                continue
+            if not isinstance(args, dict):
+                other_calls.append(call)
+                continue
+            candidates = [{"op": name, **args}]
+        else:
+            other_calls.append(call)
+            continue
+
+        for operation in candidates:
+            if not isinstance(operation, dict) or operation.get("op") not in file_tools:
+                continue
+            key = json.dumps(operation, sort_keys=True, ensure_ascii=False)
+            if key not in seen:
+                seen.add(key)
+                operations.append(operation)
+
+    if not operations:
+        return calls
+    batch = {
+        "id": "call_fb_filesystem_batch",
+        "type": "function",
+        "function": {
+            "name": "batch_operations",
+            "arguments": json.dumps({"operations": operations}, ensure_ascii=False),
+        },
+    }
+    return [batch, *other_calls]
+
+
+def _has_explicit_project_followup(intent: str) -> bool:
+    """Keep running after tests only when the user requested a distinct next action."""
+    pattern = re.compile(
+        r"\b(?:publique|implante|deploy|hospede|envie|instale|"
+        r"publicar|implantar|hospedar|enviar|instalar|"
+        r"inicie\s+(?:o\s+)?(?:servidor|app|aplicacao)|"
+        r"abra\s+(?:o\s+)?(?:site|app|navegador)|"
+        r"suba\s+(?:para\s+)?producao)\b"
+    )
+    for match in pattern.finditer(intent.casefold()):
+        prefix = intent[:match.start()].casefold()
+        if re.search(r"\b(?:nao|nunca|sem)(?:\s+\w+){0,2}\s*$", prefix):
+            continue
+        return True
+    return False
+
+
+def _project_validation_guidance(
+    validation_output: Any,
+    tool_trace: list[dict[str, Any]],
+    requested_target: str | None,
+    original_request: str | None = None,
+) -> str:
+    """Turn common Python test failures into a short, actionable repair instruction."""
+    if isinstance(validation_output, dict):
+        error_text = "\n".join(
+            str(validation_output.get(key) or "") for key in ("error", "stdout", "stderr")
+        )
+    else:
+        error_text = str(validation_output or "")
+    normalized = error_text.casefold()
+
+    missing_functions = []
+    if isinstance(validation_output, dict):
+        missing_functions = sorted({
+            name for name in validation_output.get("missing_module_functions", [])
+            if isinstance(name, str) and name.isidentifier()
+        })
+    if missing_functions:
+        requested_module = None
+        for entry in reversed(tool_trace):
+            operations = []
+            if entry.get("name") == "batch_operations":
+                try:
+                    batch_args = json.loads(entry.get("arguments") or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                operations = batch_args.get("operations") or []
+            elif entry.get("name") in {"write_file", "edit_file"}:
+                try:
+                    file_args = json.loads(entry.get("arguments") or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                operations = [{"op": entry["name"], **file_args}]
+            for operation in operations:
+                if not isinstance(operation, dict):
+                    continue
+                path = str(operation.get("path") or "").replace("\\", "/").casefold()
+                content = str(operation.get("content") or operation.get("replacement") or "")
+                if "/tests/" not in f"/{path}/":
+                    continue
+                for match in re.finditer(r"^\s*from\s+([a-z_]\w*)\s+import\s+([^#\r\n]+)", content, re.MULTILINE):
+                    imported = {part.strip().split(" as ", 1)[0] for part in match.group(2).split(",")}
+                    if set(missing_functions).issubset(imported):
+                        requested_module = match.group(1)
+                        break
+                if requested_module:
+                    break
+            if requested_module:
+                break
+        module_hint = (
+            f" Grave/corrija `{requested_module}.py` na raiz de producao (ou `src/{requested_module}.py`)."
+            if requested_module else
+            " Escolha um modulo de producao com nome simples e importe as funcoes dele nos testes."
+        )
+        public_api = ", ".join(f"`def {name}(...)`" for name in missing_functions)
+        return (
+            "Contrato de API nao atendido: " + ", ".join(f"`{name}`" for name in missing_functions)
+            + " precisam existir como funcoes no nivel do modulo; metodos de classe e definicoes em tests/ nao contam."
+            + module_hint
+            + " Em uma unica chamada batch_operations, grave as funcoes no arquivo de producao e ajuste "
+            "tests/test_*.py para importa-las diretamente. Nao replique a implementacao dentro de tests/, "
+            "nao reescreva arquivos nao relacionados e preserve as assercoes corretas. APIs exigidas: "
+            + public_api + ". Depois execute run_project_tests uma vez com o framework pedido."
+        )
+
+    no_tests_collected = any(marker in normalized for marker in (
+        "no tests ran", "no tests collected", "no tests found", "não encontrei a pasta tests/",
+    ))
+    if no_tests_collected:
+        request_hint = ""
+        if original_request and original_request.strip():
+            request_hint = f" Pedido original: {original_request.strip()[:400]}"
+        return (
+            "O pytest terminou com código 5 (`no tests ran`): nenhum teste foi coletado. "
+            "Use uma única chamada batch_operations para criar `tests/test_<modulo>.py` com pelo menos "
+            "uma função `def test_<comportamento>():` e uma asserção. Um `assert` solto no arquivo, "
+            "`print()` ou só criar a pasta tests/ não conta como teste coletável. Preserve o código de "
+            "produção. Depois que o lote retornar, execute run_project_tests em uma chamada separada."
+            + request_hint
+        )
+
+    name_error = re.search(r"NameError: name ['\"]([A-Za-z_]\w*)['\"] is not defined", error_text)
+    if name_error:
+        symbol = name_error.group(1)
+        test_file_match = re.search(r"tests[\\/][\w.-]+\.py", error_text)
+        test_file = test_file_match.group(0).replace("\\", "/") if test_file_match else "arquivo de teste"
+        source_module: str | None = None
+
+        def file_operations() -> list[dict[str, Any]]:
+            operations: list[dict[str, Any]] = []
+            for entry in tool_trace:
+                if entry.get("name") == "batch_operations":
+                    try:
+                        args = json.loads(entry.get("arguments") or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    operations.extend(
+                        operation for operation in (args.get("operations") or [])
+                        if isinstance(operation, dict)
+                    )
+                elif entry.get("name") in {"write_file", "edit_file"}:
+                    try:
+                        args = json.loads(entry.get("arguments") or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    operations.append({"op": entry["name"], **args})
+            return operations
+
+        for operation in reversed(file_operations()):
+            path = str(operation.get("path") or "").replace("\\", "/")
+            content = operation.get("content") or operation.get("replacement") or ""
+            if operation.get("op") not in {"write_file", "edit_file"} or not path.lower().endswith(".py"):
+                continue
+            if "/test" in path.casefold() or not re.search(rf"\bdef\s+{re.escape(symbol)}\s*\(", str(content)):
+                continue
+            if requested_target and path.casefold().startswith(requested_target.casefold().rstrip("/") + "/"):
+                path = path[len(requested_target.rstrip("/")) + 1:]
+            parts = path.split("/")
+            if "src" in parts:
+                parts = parts[parts.index("src") + 1:]
+            elif parts and parts[0].casefold() in {"scratch", "workspace"} and len(parts) > 2:
+                parts = parts[2:]
+            if not parts:
+                continue
+            parts[-1] = Path(parts[-1]).stem
+            if parts[-1] == "__init__":
+                parts.pop()
+            if parts:
+                source_module = ".".join(parts)
+                break
+
+        import_hint = f"`from {source_module} import {symbol}`" if source_module else f"importe `{symbol}` do módulo de produção"
+        return (
+            f"O pytest falhou com NameError: `{symbol}` não está definido em `{test_file}`. "
+            f"Use batch_operations para adicionar {import_hint} ao topo de `{test_file}`. "
+            "Mantenha a função de produção e a asserção; depois execute run_project_tests novamente."
+        )
+
+    syntax_message = re.search(r"SyntaxError: ([^\r\n]+)", error_text)
+    path_import_syntax = re.search(r"^\s*from\s+[\w./-]+\s+import\s+[\w, ]+", error_text, re.MULTILINE)
+    if syntax_message and not path_import_syntax:
+        locations = list(re.finditer(r"File ['\"]([^'\"]+\.py)['\"], line (\d+)", error_text))
+        location = next(
+            (match for match in reversed(locations) if "test" in Path(match.group(1)).name.casefold()),
+            locations[-1] if locations else None,
+        )
+        if location:
+            raw_path = location.group(1).replace("\\", "/")
+            test_path = re.search(r"(?:^|/)(tests/[^/]+\.py)$", raw_path, re.IGNORECASE)
+            relative_path = test_path.group(1) if test_path else Path(raw_path).name
+            return (
+                f"O validador encontrou erro de sintaxe em `{relative_path}`, linha {location.group(2)}: "
+                f"`{syntax_message.group(1)}`. Corrija somente esse arquivo com uma chamada batch_operations "
+                "(use edit_file se o arquivo ja existe); preserve os modulos de producao e as assercoes "
+                "que ja estao corretas. Depois execute run_project_tests novamente na mesma raiz."
+            )
+
+    syntax_error = re.search(r"File [^\r\n]*tests[\\/]([\w.-]+\.py)['\"], line (\d+)", error_text)
+    invalid_path_import = re.search(r"^\s*from\s+([\w./-]+)\s+import\s+([\w, ]+)", error_text, re.MULTILINE)
+    if "SyntaxError" in error_text and syntax_error and invalid_path_import:
+        test_file = f"tests/{syntax_error.group(1)}"
+        invalid_module, imported_names = invalid_path_import.groups()
+        replacement: str | None = None
+        for entry in reversed(tool_trace):
+            if entry.get("name") != "batch_operations":
+                continue
+            try:
+                args = json.loads(entry.get("arguments") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            for operation in reversed(args.get("operations") or []):
+                path = str(operation.get("path") or "").replace("\\", "/")
+                if operation.get("op") != "write_file" or not path.lower().endswith(".py") or "/test" in path.casefold():
+                    continue
+                if requested_target and path.casefold().startswith(requested_target.casefold().rstrip("/") + "/"):
+                    path = path[len(requested_target.rstrip("/")) + 1:]
+                parts = path.split("/")
+                if "src" in parts:
+                    parts = parts[parts.index("src") + 1:]
+                elif parts and parts[0].casefold() in {"scratch", "workspace"} and len(parts) > 2:
+                    parts = parts[2:]
+                if not parts:
+                    continue
+                parts[-1] = Path(parts[-1]).stem
+                if parts[-1] == "__init__":
+                    parts.pop()
+                if parts:
+                    source_module = ".".join(parts)
+                    if imported_names.strip() == Path(parts[-1]).name:
+                        replacement = f"import {source_module}"
+                    else:
+                        replacement = f"from {source_module} import {imported_names.strip()}"
+                    break
+            if replacement:
+                break
+        if replacement:
+            return (
+                f"`{test_file}` tem um import Python inválido na linha {syntax_error.group(2)}: "
+                f"`from {invalid_module} import ...`. Caminhos de diretório com `/` ou `-` não são módulos Python. "
+                f"Substitua somente essa linha por `{replacement}` usando batch_operations; "
+                "mantenha a asserção e execute run_project_tests novamente."
+            )
+
+    return (
+        "Corrija a causa indicada pelo erro real do validador, usando batch_operations para agrupar as edições. "
+        "Não altere arquivos sem relação com a falha e execute run_project_tests novamente. Erro: "
+        + error_text[-1200:]
+    )
+
+
+def _flatten_tool_trace(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expose successful operations inside a batch to runtime quality guards."""
+    flattened: list[dict[str, Any]] = []
+    for entry in trace:
+        flattened.append(entry)
+        if entry.get("name") == "batch_operations":
+            for operation in entry.get("batch_results") or []:
+                if isinstance(operation, dict):
+                    flattened.append({
+                        "name": operation.get("op"),
+                        "ok": bool(operation.get("ok")),
+                        "path": operation.get("path"),
+                        "action": operation.get("action"),
+                        "parent_name": "batch_operations",
+                        "output_preview": operation.get("error"),
+                    })
+    return flattened
+
+
+def _unresolved_file_mutations(trace: list[dict[str, Any]]) -> dict[str, str]:
+    """Track failed file mutations until a later successful write repairs that path."""
+    unresolved: dict[str, str] = {}
+    mutating = {"create_directory", "write_file", "edit_file", "delete_file", "move_file"}
+
+    def record(name: str, path: Any, ok: bool, error: Any, fallback: str) -> None:
+        if name not in mutating:
+            return
+        key = str(path or fallback).replace("\\", "/").casefold()
+        if ok:
+            unresolved.pop(key, None)
+        else:
+            unresolved[key] = str(error or f"{name} falhou")[:300]
+
+    for trace_index, entry in enumerate(trace):
+        name = str(entry.get("name") or "")
+        if name == "batch_operations":
+            for op_index, operation in enumerate(entry.get("batch_results") or []):
+                if isinstance(operation, dict):
+                    op = str(operation.get("op") or "")
+                    record(op, operation.get("path"), bool(operation.get("ok")),
+                           operation.get("error"), f"batch:{trace_index}:{op_index}:{op}")
+        elif name in mutating:
+            try:
+                args = json.loads(entry.get("arguments") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                args = {}
+            record(name, args.get("path") if isinstance(args, dict) else None,
+                   bool(entry.get("ok")), entry.get("error"), f"tool:{trace_index}:{name}")
+    return unresolved
+
+
+def _infer_project_validation_path(trace: list[dict[str, Any]]) -> str | None:
+    """Infer a safe workspace-relative project root from files written in a batch."""
+    flattened = _flatten_tool_trace(trace)
+    files: list[str] = []
+    directories: list[str] = []
+
+    def safe_parts(raw: Any) -> tuple[str, ...] | None:
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        path = raw.strip().replace("\\", "/")
+        if path.startswith("/") or re.match(r"^[A-Za-z]:/", path):
+            return None
+        parts = PurePosixPath(path).parts
+        if not parts or any(part in {".", ".."} for part in parts):
+            return None
+        return parts
+
+    for item in flattened:
+        name = item.get("name")
+        if not item.get("ok") or name not in {"write_file", "edit_file", "create_directory"}:
+            continue
+        path = item.get("path")
+        if not path and isinstance(item.get("arguments"), str):
+            try:
+                path = json.loads(item["arguments"]).get("path")
+            except (TypeError, json.JSONDecodeError, AttributeError):
+                path = None
+        parts = safe_parts(path)
+        if not parts:
+            continue
+        if name == "create_directory":
+            directories.append("/".join(parts))
+        else:
+            files.append("/".join(parts))
+
+    if not files:
+        return None
+
+    # Prefer a created directory that contains every successful project file.
+    file_parts = [tuple(path.split("/")) for path in files]
+    candidates = [
+        path for path in directories
+        if len(path.split("/")) >= 2
+        and all(parts[:len(path.split("/"))] == tuple(path.split("/")) for parts in file_parts)
+    ]
+    if candidates:
+        return min(candidates, key=lambda value: len(value.split("/")))
+
+    parents = [parts[:-1] for parts in file_parts]
+    common: list[str] = []
+    for group in zip(*parents):
+        if len({part.casefold() for part in group}) != 1:
+            break
+        common.append(group[0])
+    if len(common) < 2:
+        return None
+    return "/".join(common)
+
+
+def _strip_fallback_tool_blocks(text: str, calls: list[dict[str, Any]]) -> str:
+    names = {call.get("function", {}).get("name") for call in calls}
+    if not names:
+        return text
+
+    def is_tool_payload(body: str) -> bool:
+        for start in (m.start() for m in re.finditer(r"\{", body)):
+            try:
+                obj, _ = json.JSONDecoder().raw_decode(_repair_fallback_json(body[start:]))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and obj.get("name") in names:
+                return True
+        return False
+
+    def strip_block(match: re.Match[str]) -> str:
+        return "" if is_tool_payload(match.group("body")) else match.group(0)
+
+    cleaned = re.sub(
+        r"(?P<fence>`{3,})[^\r\n]*\r?\n(?P<body>[\s\S]*?)(?P=fence)",
+        strip_block,
+        text,
+    )
+    cleaned = re.sub(
+        r"<tool(?:s|_call)>\s*(?P<body>[\s\S]*?)\s*</tool(?:s|_call)>",
+        strip_block,
+        cleaned,
+    )
+
+    spans: list[tuple[int, int]] = []
+    occupied_until = 0
+    for match in re.finditer(r"\{", cleaned):
+        start = match.start()
+        if start < occupied_until:
+            continue
+        depth = 0
+        in_string = False
+        escaped = False
+        end = None
+        for index in range(start, len(cleaned)):
+            char = cleaned[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    end = index + 1
+                    break
+        if end is None:
+            continue
+        try:
+            obj = json.loads(_repair_fallback_json(cleaned[start:end]))
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(obj, dict) and obj.get("name") in names:
+            spans.append((start, end))
+            occupied_until = end
+    for start, end in reversed(spans):
+        cleaned = cleaned[:start] + cleaned[end:]
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
 class AgentRuntime:
@@ -153,6 +1200,28 @@ class AgentRuntime:
         from app.providers.llama_manager import _friendly_info
         return _friendly_info(model_id or "")
 
+    @staticmethod
+    def _is_unsupported_tool_call_error(error: Exception | str) -> bool:
+        text = str(error).lower()
+        return ("tool calling" in text or "tool_call" in text or "tool use" in text) and (
+            "not supported" in text or "unsupported" in text
+        )
+
+    @staticmethod
+    def _tool_json_instruction(tool_names: list[str], registry: ToolRegistry) -> str:
+        definitions = [registry.get(name).definition for name in tool_names if registry.get(name)]
+        signatures = []
+        for definition in definitions:
+            properties = list((definition.input_schema or {}).get("properties", {}).keys())
+            signatures.append(f"- {definition.name}({', '.join(properties)}): {definition.description}")
+        names = [definition.name for definition in definitions]
+        return (
+            "## Ferramentas Disponíveis\n"
+            "Se precisar usar uma ferramenta, responda SOMENTE com um JSON válido contendo um dos nomes EXATOS em `name` e os parâmetros em `arguments`. Se puder responder sem ferramenta, responda diretamente.\n"
+            'Exemplo: {"name": "read_file", "arguments": {"path": "arquivo.txt"}}\n'
+            f"Nomes válidos: {', '.join(names)}\n" + "\n".join(signatures)
+        )
+
     def _select_tools_for_turn(
         self,
         user_message: str,
@@ -173,6 +1242,19 @@ class AgentRuntime:
 
         scored: list[tuple[int, str]] = []
         for td in all_defs:
+            if td.name == "run_project_tests" and td.name not in discovered_tools:
+                continue
+            explicitly_allowed = enabled_tools is not None and td.name in enabled_tools
+            recently_used = td.name in (recent_tools or set())
+            research_skill_active = any(getattr(skill, "id", "") == "research_assistant" for skill in active_skills)
+            if td.name == "web_search" and not (
+                explicitly_allowed or recently_used or research_skill_active or self._needs_web_search(user_message)
+            ):
+                continue
+            if td.name == "web_fetch" and not (
+                explicitly_allowed or recently_used or td.name in discovered_tools
+            ):
+                continue
             score = 0
             if td.name in discovered_tools:
                 score += 20
@@ -320,13 +1402,39 @@ class AgentRuntime:
         """Extrai chamadas de ferramenta caso o modelo escreva JSON em texto no lugar de tool_calls nativo."""
         if not text:
             return []
-        candidates: list[str] = re.findall(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", text)
-        if not candidates:
-            candidates = re.findall(r"<tool(?:s|_call)>\s*(\{[\s\S]*?\})\s*</tool(?:s|_call)>", text)
-        if not candidates:
+        json_sources = [
+            match.group("body")
+            for match in re.finditer(
+                r"(?P<fence>`{3,})[^\r\n]*\r?\n(?P<body>[\s\S]*?)(?P=fence)", text
+            )
+        ]
+        if not json_sources:
+            json_sources = re.findall(r"<tool(?:s|_call)>\s*([\s\S]*?)\s*</tool(?:s|_call)>", text)
+        if not json_sources:
             stripped = text.strip()
-            if stripped.startswith("{") and stripped.endswith("}"):
-                candidates = [stripped]
+            if stripped.startswith("{"):
+                json_sources = [stripped]
+
+        candidates: list[str] = []
+        decoder = json.JSONDecoder()
+        for source in json_sources:
+            source = _repair_fallback_json(source)
+            cursor = 0
+            while cursor < len(source):
+                start = source.find("{", cursor)
+                if start < 0:
+                    break
+                try:
+                    obj, end = decoder.raw_decode(source[start:])
+                except json.JSONDecodeError:
+                    try:
+                        obj, end = decoder.raw_decode(_repair_fallback_json(source[start:]))
+                    except json.JSONDecodeError:
+                        cursor = start + 1
+                        continue
+                if isinstance(obj, dict):
+                    candidates.append(json.dumps(obj, ensure_ascii=False))
+                cursor = start + end
 
         extracted: list[dict[str, Any]] = []
         for idx, raw in enumerate(candidates):
@@ -453,6 +1561,14 @@ class AgentRuntime:
                     i = 1
                     while i < len(parts):
                         tok = parts[i]
+                        if "=" in tok and not tok.startswith("-"):
+                            key, value = tok.split("=", 1)
+                            if key in prop_names:
+                                if value.startswith(f"{key}="):
+                                    value = value[len(key) + 1:]
+                                parsed_args[key] = value.replace("\\n", "\n").replace('\\"', '"')
+                                i += 1
+                                continue
                         flag = tok.lstrip("-").lower() if tok.startswith("-") else ""
                         if flag and i + 1 < len(parts):
                             matched_prop = next(
@@ -585,6 +1701,14 @@ class AgentRuntime:
         )
         has_images = any((a.get("kind") == "image") for a in (attachments or []))
         intent = re.sub(r"\bplacas? de video\b", "gpu", normalize(user_message))
+        forbids_command_execution = _user_forbids_command_execution(intent)
+        forbids_powershell_execution = _user_forbids_powershell_execution(intent)
+        forbids_file_changes = _user_forbids_file_changes(intent)
+        forbids_dependency_installation = _user_forbids_dependency_installation(intent)
+        requested_target = _requested_relative_target(user_message)
+        required_calculation = _extract_direct_arithmetic_expression(user_message)
+        if enabled_tools is not None and "calculate" not in enabled_tools:
+            required_calculation = None
         media_tool = None
         media_args = {}
         if (has_images and permission_mode != "read_only"
@@ -673,6 +1797,8 @@ class AgentRuntime:
             if previous:
                 roots = requested_dirs(previous.metadata.get("location_request") or previous.content)
         turn_dirs.set(roots)
+        if not requested_target and roots:
+            requested_target = _requested_target_from_root(roots[0])
         request_msg = self.session_service.add_message(
             db,
             session_id=session_id,
@@ -751,14 +1877,16 @@ class AgentRuntime:
         can_fetch = any(t.name == "web_fetch" for t in self.tool_registry.list_definitions(only_enabled=True)) and (
             effective_tools is None or "web_fetch" in effective_tools
         )
-        url_fetches = explicit_urls if can_fetch else []
         media_dl_active = any(s.id == "media_downloader" for s in active_skills)
+        media_download_request = _is_media_download_request(intent, media_dl_active)
+        url_fetches = explicit_urls if can_fetch and not media_download_request else []
         auto_query = self._public_query(user_message) if can_search and not attachments and not roots and not media_dl_active else ""
         needs_search = bool(auto_query and self._needs_web_search(user_message))
         if needs_search and use_context:
             active_skills = self.skill_registry.select_relevant(skill_prompt, [*(manual_skills or []), "research_assistant"])
         yield self.event_bus.emit(
-            db, EventType.AGENT_PLANNING, {"skills": [s.name for s in active_skills]},
+            db, EventType.AGENT_PLANNING,
+            {"skills": [s.name for s in active_skills], "skill_ids": [s.id for s in active_skills]},
             session_id=session_id, persist=False,
         )
 
@@ -777,10 +1905,20 @@ class AgentRuntime:
         # Reasoning selection never changes output/context limits or the tool-loop budget.
         effort_instruction = "" if reasoning_effort else effort_map.get(thinking_effort, effort_map["medium"])
         effective_system = (custom_system_prompt.strip() + "\n\n" + effort_instruction) if custom_system_prompt else (self.context_builder.CORE_SYSTEM_PROMPT + "\n\n" + effort_instruction)
+        if required_calculation:
+            effective_system += (
+                "\nConta aritmetica direta: use calculate para obter o resultado exato; nao estime nem altere a saida da ferramenta."
+            )
 
         if use_context:
             effective_system += "\n" + load_prompt("runtime_system_rules")
-        if can_search:
+        if media_download_request:
+            effective_system += (
+                "\nPara baixar musica ou video do YouTube, use a ferramenta NexusTube. "
+                "Quando o usuario nao enviou URL, passe artista/titulo em `query`; nao invente URL, "
+                "nao pesquise com web_search e deixe o plugin ignorar duplicatas e pular itens indisponiveis."
+            )
+        elif can_search:
             effective_system += (
                 "\nPara fatos públicos desconhecidos, incertos ou que mudam com o tempo, use web_search antes de responder. "
                 "Use termos públicos curtos, sem dados pessoais, segredos, anexos ou conteúdo local. "
@@ -832,31 +1970,41 @@ class AgentRuntime:
         # was silently unavailable even when explicitly enabled by a caller.
         if enabled_tools is not None:
             discovered_tools.update(enabled_tools)
+        if required_calculation and (enabled_tools is None or "calculate" in enabled_tools):
+            discovered_tools.add("calculate")
         if narration:
             discovered_tools.add("text_to_speech")
         if url_fetches:
             discovered_tools.add("web_fetch")
-        is_project_request = permission_mode != "read_only" and bool(
-            re.search(
-                r"\b(?:crie|criar|gere|gerar|monte|montar|faca|inicie|iniciar|suba|subir|rode|rodar)\b"
-                r".*\b(?:projeto|sistema|app|aplicacao|site|api|servidor|localhost)\b"
-                r"|\b(?:inicie|iniciar|rode|rodar|suba|subir)\b.*\blocalhost\b",
-                intent,
-            )
+        project_validation_request = _is_project_validation_request(intent, permission_mode)
+        is_project_request = _is_project_request(intent, permission_mode)
+        is_python_project_request = _is_python_project_request(
+            is_project_request or project_validation_request, intent, user_message
         )
         if roots:
-            discovered_tools.update({"list_directory", "read_file", "search_files", "create_directory", "write_file", "edit_file"})
+            discovered_tools.update({"list_directory", "read_file", "search_files", "create_directory", "write_file", "edit_file", "batch_operations"})
         if is_project_request:
-            discovered_tools.update({"create_directory", "write_file", "edit_file", "read_file", "list_directory", "execute_powershell"})
+            discovered_tools.update({"create_directory", "write_file", "edit_file", "read_file", "list_directory", "execute_powershell", "batch_operations", "run_project_tests"})
+        elif project_validation_request:
+            discovered_tools.add("run_project_tests")
+        if re.search(r"\b(?:arquivos?|pastas?|diret[oó]rios?|workspace|c[oó]digo)\b", intent):
+            discovered_tools.update({"search_files", "semantic_search", "batch_operations"})
         if any(s.id == "windows_software" for s in active_skills):
             discovered_tools.update({"windows_package", "hyper_v"})
         turn_tool_trace: list[dict[str, Any]] = []
         turn_errors: list[str] = []
         force_final_answer = False
         nudged_incomplete_project = False
+        nudged_validation_before_write = False
+        nudged_missing_project_tests = False
         nudged_unvalidated_code = False
         nudged_tool_retry = False
+        nudged_repeat_tool = False
         nudged_fake_json = False
+        nudged_invalid_project_tool_json = False
+        project_validation_failures = 0
+        repeated_contract_failures: dict[tuple[str, ...], int] = {}
+        file_mutation_retry_count = 0
         transient_nudges: list[dict[str, Any]] = []
 
         recent_tools: set[str] = {
@@ -869,6 +2017,8 @@ class AgentRuntime:
 
         # As mensagens adicionadas neste turno já são retornadas após o commit.
         db_msgs = [*existing_msgs, request_msg]
+        exact_calculation_result: int | float | None = None
+        forced_project_final_text: str | None = None
         for iteration in range(max_iters):
             if iteration == max_iters - 1 or tool_calls_count >= max_tools:
                 force_final_answer = True
@@ -879,7 +2029,68 @@ class AgentRuntime:
                     user_message, active_skills, effective_tools, discovered_tools, recent_tools
                 )
             )
-            if can_search and not force_final_answer and "web_search" not in dynamic_tool_names:
+            if forbids_powershell_execution:
+                dynamic_tool_names = [
+                    name for name in dynamic_tool_names if name != "execute_powershell"
+                ]
+            if is_project_request:
+                batch_is_allowed = (
+                    self.tool_registry.get("batch_operations") is not None
+                    and (effective_tools is None or "batch_operations" in effective_tools)
+                )
+                if batch_is_allowed:
+                    dynamic_tool_names = [
+                        name for name in dynamic_tool_names
+                        if name not in {"create_directory", "write_file", "edit_file"}
+                    ]
+                    if "batch_operations" not in dynamic_tool_names:
+                        dynamic_tool_names.append("batch_operations")
+                if is_python_project_request and not re.search(
+                    r"\b(?:powershell|cmd(?:\.exe)?|terminal|shell|script|comando|execute_powershell|execute_python)\b",
+                    intent,
+                ) and not (effective_tools and {"execute_powershell", "execute_python"}.intersection(effective_tools)):
+                    dynamic_tool_names = [
+                        name for name in dynamic_tool_names
+                        if name not in {"execute_powershell", "execute_python"}
+                    ]
+                if is_python_project_request and batch_is_allowed:
+                    dynamic_tool_names = [
+                        name for name in dynamic_tool_names
+                        if name not in {
+                            "create_directory", "write_file", "edit_file", "read_file",
+                            "list_directory", "search_files", "semantic_search",
+                        }
+                    ]
+            if required_calculation:
+                dynamic_tool_names = [name for name in dynamic_tool_names if name not in {"web_search", "web_fetch"}]
+            if media_download_request:
+                dynamic_tool_names = [
+                    name for name in dynamic_tool_names if name not in {"web_search", "web_fetch"}
+                ]
+            project_events = _flatten_tool_trace(turn_tool_trace)
+            project_has_files = any(
+                item.get("name") in {"write_file", "edit_file"} and item.get("ok")
+                for item in project_events
+            )
+            project_has_validation = any(
+                item.get("name") in {"run_project_tests", "execute_powershell", "execute_python"}
+                and item.get("ok")
+                for item in project_events
+            )
+            hold_project_response = (
+                is_project_request
+                and not project_has_validation
+                and not forbids_command_execution
+            )
+            research_skill_active = any(skill.id == "research_assistant" for skill in active_skills)
+            if (
+                can_search
+                and not media_download_request
+                and not force_final_answer
+                and not required_calculation
+                and (needs_search or research_skill_active)
+                and "web_search" not in dynamic_tool_names
+            ):
                 dynamic_tool_names.append("web_search")
             tools_instruction: str | None = None
             has_domain_tools = any(
@@ -896,9 +2107,23 @@ class AgentRuntime:
                         names_list.append(td.name)
                     tools_instruction = (
                         "## Ferramentas Disponíveis\n"
-                        "Se precisar de uma ferramenta para responder ou agir, responda SOMENTE com um JSON válido usando um dos nomes EXATOS da lista abaixo em \"name\" e os parâmetros exatos da assinatura (nunca use o nome da skill). Se já tiver tudo no prompt/imagem para responder diretamente, apenas responda ao usuário.\n"
-                        'Exemplo: {"name": "read_file", "arguments": {"path": "arquivo.txt"}}\n'
-                        f"Nomes válidos: {', '.join(names_list)}\n"
+                        "Se precisar de uma ferramenta para responder ou agir, responda SOMENTE com um JSON válido, usando aspas duplas em todas as chaves e strings, um dos nomes EXATOS da lista em \"name\" e os parâmetros exatos da assinatura (nunca use o nome da skill). Não invente ferramentas nem misture texto ao JSON. Se já tiver tudo no prompt/imagem para responder diretamente, apenas responda ao usuário.\n"
+                        + (
+                            'Exemplo: {"name": "batch_operations", "arguments": {"operations": '
+                            '[{"op": "create_directory", "path": "scratch/projeto/src"}, '
+                            '{"op": "write_file", "path": "scratch/projeto/src/main.py", "content": "print(1)\\n"}]}}\n'
+                            if is_project_request else
+                            'Exemplo: {"name": "read_file", "arguments": {"path": "arquivo.txt"}}\n'
+                        )
+                        + f"Nomes válidos: {', '.join(names_list)}\n"
+                        + (
+                            f"Destino exato solicitado: `{requested_target}`. Considere-o a raiz do projeto; converta caminhos genericos como `scratch/projeto/...` para esse destino e nao crie outra pasta de projeto dentro dele. Use o mesmo destino para run_project_tests.\n"
+                            if requested_target else ""
+                        )
+                        + (
+                            "Para projeto Python, chame primeiro batch_operations somente para as operações de arquivo. Depois que ela retornar, chame run_project_tests em uma chamada separada com {\"path\":\"scratch/nome-do-projeto\"}. Nunca inclua run_project_tests dentro de operations nem como propriedade de arguments do batch_operations.\n"
+                            if is_python_project_request else ""
+                        )
                         + "\n".join(sigs)
                     )
             message_ids: list[str] = []
@@ -969,6 +2194,8 @@ class AgentRuntime:
                 openai_tools = None
 
             full_text = ""
+            emitted_text = ""
+            holding_fallback_candidate = False
             tc_acc: dict[int, dict[str, Any]] = {}
             announced_preparing: set[int] = set()
             timings = {}
@@ -976,6 +2203,10 @@ class AgentRuntime:
 
             try:
                 async def _stream_once():
+                    nonlocal use_native_tools
+                    if forced_project_final_text is not None:
+                        yield {"content": forced_project_final_text}
+                        return
                     if media_reply is not None:
                         yield {"content": media_reply}
                         return
@@ -1001,13 +2232,43 @@ class AgentRuntime:
                         yield {"tool_calls": [search_call]}
                         return
                     if reasoning_effort:
-                        stream = provider.chat_stream(
-                            final_messages, tools=openai_tools, reasoning_effort=reasoning_effort
-                        )
+                        stream = provider.chat_stream(final_messages, tools=openai_tools, reasoning_effort=reasoning_effort)
                     else:
                         stream = provider.chat_stream(final_messages, tools=openai_tools)
-                    async for chunk in stream:
-                        yield chunk
+                    received_chunk = False
+                    try:
+                        async for chunk in stream:
+                            received_chunk = True
+                            yield chunk
+                    except Exception as exc:
+                        if (
+                            not openai_tools
+                            or received_chunk
+                            or provider_cfg.provider_type != ProviderType.OPENAI_COMPAT
+                            or not self._is_unsupported_tool_call_error(exc)
+                        ):
+                            raise
+
+                        # Some OpenAI-compatible catalogs advertise tool calling
+                        # incorrectly. Persist the corrected capability and retry
+                        # this turn using the agent's JSON-tool protocol.
+                        from app.models.db import ProviderConfigDB
+
+                        provider_row = db.query(ProviderConfigDB).filter(ProviderConfigDB.id == provider_cfg.id).first()
+                        if provider_row:
+                            provider_row.supports_tools = False
+                            db.commit()
+                        provider_cfg.supports_tools = False
+                        use_native_tools = False
+                        names = list(dynamic_tool_names)
+                        instruction = self._tool_json_instruction(names, self.tool_registry)
+                        fallback_messages = list(final_messages)
+                        system_index = next((i for i, message in enumerate(fallback_messages) if message.get("role") == "system"), None)
+                        fallback_messages.insert((system_index + 1) if system_index is not None else 0,
+                                                 {"role": "system", "content": instruction})
+                        fallback_stream = provider.chat_stream(fallback_messages, tools=None, reasoning_effort=reasoning_effort)
+                        async for chunk in fallback_stream:
+                            yield chunk
 
                 search_call = {
                     "index": 0, "type": "function", "id": f"search_{request_msg.id}_{iteration}",
@@ -1048,10 +2309,18 @@ class AgentRuntime:
                     delta_text = chunk.get("content") or ""
                     if delta_text:
                         full_text += delta_text
-                        yield {
-                            "event": EventType.MESSAGE_UPDATED.value,
-                            "data": {"delta": delta_text, "iteration": iteration},
-                        }
+                        stripped_prefix = full_text.lstrip()
+                        possible_markers = ("```", "<tool", "{")
+                        holding_fallback_candidate = holding_fallback_candidate or any(
+                            marker.startswith(stripped_prefix) or stripped_prefix.startswith(marker)
+                            for marker in possible_markers
+                        )
+                        if not holding_fallback_candidate and not required_calculation and not hold_project_response:
+                            emitted_text += delta_text
+                            yield {
+                                "event": EventType.MESSAGE_UPDATED.value,
+                                "data": {"delta": delta_text, "iteration": iteration},
+                            }
                     for tc in chunk.get("tool_calls") or []:
                         idx = tc.get("index", 0)
                         if idx not in tc_acc:
@@ -1118,30 +2387,277 @@ class AgentRuntime:
                 return
 
             tool_calls = [] if force_final_answer else list(tc_acc.values())
-            if not tool_calls and full_text and not force_final_answer:
+            fallback_calls: list[dict[str, Any]] = []
+            if full_text and not force_final_answer:
                 fallback_calls = self._extract_fallback_tool_calls(full_text, iteration)
+                if is_project_request and (
+                    effective_tools is None or "batch_operations" in set(effective_tools)
+                ):
+                    fallback_calls = _consolidate_fallback_filesystem_calls(fallback_calls)
                 if effective_tools is not None:
                     allowed_eff = set(effective_tools)
                     fallback_calls = [tc for tc in fallback_calls if tc["function"]["name"] in allowed_eff]
-                if fallback_calls:
+                if holding_fallback_candidate:
+                    if fallback_calls:
+                        cleaned_text = _strip_fallback_tool_blocks(full_text, fallback_calls)
+                        remaining_text = cleaned_text[len(emitted_text):] if cleaned_text.startswith(emitted_text) else cleaned_text
+                    else:
+                        cleaned_text = full_text
+                        remaining_text = full_text[len(emitted_text):]
+                    if remaining_text and not required_calculation:
+                        yield {
+                            "event": EventType.MESSAGE_UPDATED.value,
+                            "data": {"delta": remaining_text, "iteration": iteration},
+                        }
+                    full_text = cleaned_text
+                fallback_batches = [tc for tc in fallback_calls if tc["function"]["name"] == "batch_operations"]
+                native_names = {tc["function"]["name"] for tc in tool_calls}
+                native_filesystem_only = native_names.issubset({
+                    "create_directory", "write_file", "edit_file", "read_file", "list_directory", "search_files",
+                })
+                if fallback_batches and (not tool_calls or (is_project_request and native_filesystem_only)):
+                    # Keep the single consolidated filesystem plan and any following
+                    # validation/analysis calls (notably run_project_tests).
+                    tool_calls = [
+                        fallback_batches[0],
+                        *[tc for tc in fallback_calls if tc["function"]["name"] != "batch_operations"],
+                    ]
+                elif not tool_calls and fallback_calls:
                     tool_calls = fallback_calls
                     full_text = ""
                 elif (
                     auto_query and self._uncertain(full_text)
                     and not any(t["name"] not in {"search_skills", "search_tools"} for t in turn_tool_trace)
                 ):
+                    if can_search and "web_search" not in dynamic_tool_names:
+                        dynamic_tool_names.append("web_search")
                     tool_calls = [search_call]
                     full_text = ""
+
+            if required_calculation and exact_calculation_result is None:
+                tool_calls = [{
+                    "id": f"call_runtime_calculate_{iteration}",
+                    "type": "function",
+                    "function": {
+                        "name": "calculate",
+                        "arguments": json.dumps({"expression": required_calculation}),
+                    },
+                }]
+                full_text = ""
+
+            validation_target = requested_target or _infer_project_validation_path(turn_tool_trace)
+            if (
+                is_python_project_request
+                and validation_target
+                and not forbids_command_execution
+                and not force_final_answer
+                and "run_project_tests" in dynamic_tool_names
+            ):
+                prior_project_calls = _flatten_tool_trace(turn_tool_trace)
+                latest_write_index = max((
+                    index for index, item in enumerate(prior_project_calls)
+                    if item.get("name") in {"write_file", "edit_file"} and item.get("ok")
+                ), default=-1)
+                latest_validation_index = max((
+                    index for index, item in enumerate(prior_project_calls)
+                    if item.get("name") in {"run_project_tests", "execute_powershell", "execute_python"}
+                ), default=-1)
+                prior_files_need_validation = latest_write_index > latest_validation_index
+                writes_planned = False
+                tests_planned = False
+                for call in tool_calls:
+                    call_name = call.get("function", {}).get("name")
+                    try:
+                        call_args = json.loads(call.get("function", {}).get("arguments") or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        call_args = {}
+                    if not isinstance(call_args, dict):
+                        call_args = {}
+                    if call_name in {"write_file", "edit_file"}:
+                        writes_planned = True
+                        tests_planned = tests_planned or _is_python_test_file(call_args.get("path"))
+                    elif call_name == "batch_operations" and isinstance(call_args, dict):
+                        for operation in call_args.get("operations", []):
+                            if not isinstance(operation, dict) or operation.get("op") not in {"write_file", "edit_file"}:
+                                continue
+                            writes_planned = True
+                            tests_planned = tests_planned or _is_python_test_file(operation.get("path"))
+                files_already_written = any(
+                    item.get("name") in {"write_file", "edit_file"} and item.get("ok")
+                    for item in prior_project_calls
+                )
+                tests_already_written = any(
+                    item.get("name") in {"write_file", "edit_file"}
+                    and item.get("ok")
+                    and _is_python_test_file(item.get("path"))
+                    for item in prior_project_calls
+                )
+                python_tests_ready = tests_planned or tests_already_written
+                validation_already_executed = any(
+                    item.get("name") == "run_project_tests" for item in prior_project_calls
+                )
+                needs_validation = (
+                    (
+                        project_validation_request
+                        and (not is_project_request or forbids_file_changes)
+                        and not validation_already_executed
+                    )
+                    or (
+                        writes_planned
+                        and (not is_python_project_request or python_tests_ready)
+                    )
+                    or (
+                        files_already_written
+                        and prior_files_need_validation
+                        and (not is_python_project_request or python_tests_ready)
+                    )
+                )
+                has_test_call = any(
+                    call.get("function", {}).get("name") == "run_project_tests"
+                    for call in tool_calls
+                )
+                if (
+                    is_project_request
+                    and is_python_project_request
+                    and has_test_call
+                    and not files_already_written
+                    and not writes_planned
+                ):
+                    tool_calls = [
+                        call for call in tool_calls
+                        if call.get("function", {}).get("name") != "run_project_tests"
+                    ]
+                    if not nudged_validation_before_write:
+                        nudged_validation_before_write = True
+                        transient_nudges.append({
+                            "role": "user",
+                            "content": (
+                                "[SISTEMA] Nao execute run_project_tests antes de gravar os arquivos do projeto: "
+                                "a pasta ainda nao contem codigo ou testes. Crie todos os arquivos pedidos em "
+                                "uma unica chamada batch_operations com operacoes write_file. Depois que o lote "
+                                "confirmar os arquivos, execute run_project_tests na raiz solicitada."
+                            ),
+                        })
+                        continue
+                    force_final_answer = True
+                    full_text = (
+                        "A pasta do projeto foi criada, mas nenhum arquivo foi gravado; nao executei os testes. "
+                        "A criacao do projeto ficou incompleta."
+                    )
+                    tool_calls = []
+                if needs_validation and not has_test_call:
+                    # Small local models sometimes try to execute the test source
+                    # with execute_python, whose cwd is the workspace root. Replace
+                    # that test-shaped call with the project runner, which sets the
+                    # project cwd and import path correctly.
+                    normalized_calls = []
+                    for call in tool_calls:
+                        function = call.get("function") or {}
+                        if function.get("name") == "execute_python":
+                            try:
+                                code = json.loads(function.get("arguments") or "{}").get("code", "")
+                            except (TypeError, json.JSONDecodeError, AttributeError):
+                                code = ""
+                            is_test_script = isinstance(code, str) and bool(re.search(
+                                r"\b(?:pytest|unittest(?:\.TestCase|\.main|\.TestLoader)?)\b|"
+                                r"\bassert\s+|\btest_[A-Za-z0-9_]+\s*\(",
+                                code,
+                            ))
+                            if is_test_script:
+                                continue
+                        normalized_calls.append(call)
+                    tool_calls = normalized_calls
+                    validation_arguments = {"path": validation_target}
+                    normalized_request = normalize(user_message)
+                    requested_framework = re.search(
+                        r"\bframework\s*[:=]?\s*(unittest|pytest)\b", normalized_request,
+                    ) or re.search(r"\b(?:use|using|with|com|usando)\s+(unittest|pytest)\b", normalized_request)
+                    if requested_framework:
+                        validation_arguments["framework"] = requested_framework.group(1)
+                    tool_calls.append({
+                        "id": f"call_runtime_project_tests_{iteration}",
+                        "type": "function",
+                        "function": {
+                            "name": "run_project_tests",
+                            "arguments": json.dumps(validation_arguments, ensure_ascii=False),
+                        },
+                    })
+                    full_text = ""
+
+            if not tool_calls and required_calculation and exact_calculation_result is not None:
+                full_text = str(exact_calculation_result)
+                yield {
+                    "event": EventType.MESSAGE_UPDATED.value,
+                    "data": {"delta": full_text, "iteration": iteration},
+                }
+
+            project_trace = _flatten_tool_trace(turn_tool_trace)
+            project_directory_exists = any(
+                item.get("name") == "create_directory" and item.get("ok")
+                for item in project_trace
+            )
+            project_files_written = any(
+                item.get("name") in {"write_file", "edit_file", "execute_powershell", "execute_python"}
+                and item.get("ok")
+                for item in project_trace
+            )
+            directory_only_calls = bool(tool_calls) and all(
+                call.get("function", {}).get("name") == "create_directory"
+                for call in tool_calls
+            )
+            if is_project_request and project_directory_exists and not project_files_written and directory_only_calls:
+                if not nudged_incomplete_project:
+                    nudged_incomplete_project = True
+                    transient_nudges.append({
+                        "role": "user",
+                        "content": (
+                            "[SISTEMA] A pasta do projeto já foi criada. Não chame `create_directory` novamente. "
+                            "Agora grave todos os arquivos solicitados usando `write_file`; se forem vários, "
+                            "agrupe as gravações em uma única chamada `batch_operations`. Respeite os caminhos "
+                            "pedidos. Não declare o projeto concluído enquanto os arquivos não existirem. "
+                            + ("O usuário proibiu comandos: não execute validação."
+                               if forbids_command_execution else "")
+                        ),
+                    })
+                    continue
+                tool_calls = []
+                force_final_answer = True
+                full_text = (
+                    "Criei a pasta solicitada, mas não consegui gerar os arquivos do projeto. "
+                    "A tarefa ficou incompleta e não foi validada."
+                )
 
             if (
                 not tool_calls
                 and not force_final_answer
                 and iteration >= 1
-                and executed_call_sigs
                 and '"name"' in full_text
             ):
-                force_final_answer = True
-                continue
+                if is_project_request and not nudged_invalid_project_tool_json:
+                    nudged_invalid_project_tool_json = True
+                    failed_validation = next((
+                        item for item in reversed(project_events)
+                        if item.get("name") in {"run_project_tests", "execute_powershell", "execute_python"}
+                        and not item.get("ok")
+                    ), None)
+                    failure = str(
+                        (failed_validation or {}).get("output_preview")
+                        or "A chamada de ferramenta anterior não foi reconhecida e não foi executada."
+                    )[:300]
+                    transient_nudges.append({
+                        "role": "user",
+                        "content": (
+                            "[SISTEMA] A resposta anterior tentou chamar uma ferramenta, mas não foi executada. "
+                            f"Detalhe: {failure} Retome o pedido original e emita JSON válido, com aspas duplas "
+                            "em todas as chaves e strings. Use batch_operations apenas para gravar/corrigir "
+                            "todos os arquivos solicitados; depois chame run_project_tests separadamente. "
+                            "Não afirme que arquivos ou testes foram concluídos sem resultado das ferramentas."
+                        ),
+                    })
+                    continue
+                if executed_call_sigs:
+                    force_final_answer = True
+                    continue
 
             if (
                 not tool_calls
@@ -1168,17 +2684,17 @@ class AgentRuntime:
                 and permission_mode != "read_only"
                 and (
                     (
-                        any(t.get("name") == "create_directory" and t.get("ok") for t in turn_tool_trace)
+                        any(t.get("name") == "create_directory" and t.get("ok") for t in _flatten_tool_trace(turn_tool_trace))
                         and not any(
-                            t.get("name") in {"write_file", "edit_file", "execute_powershell", "execute_python"}
-                            for t in turn_tool_trace
+                            t.get("name") in {"write_file", "edit_file", "execute_powershell", "execute_python"} and t.get("ok")
+                            for t in _flatten_tool_trace(turn_tool_trace)
                         )
                     )
                     or (
                         is_project_request
                         and not any(
-                            t.get("name") in {"write_file", "create_directory", "execute_powershell"}
-                            for t in turn_tool_trace
+                            t.get("name") in {"write_file", "create_directory", "execute_powershell"} and t.get("ok")
+                            for t in _flatten_tool_trace(turn_tool_trace)
                         )
                     )
                 )
@@ -1194,16 +2710,23 @@ class AgentRuntime:
                 and permission_mode != "read_only"
                 and any(
                     t.get("name") in {"write_file", "edit_file"} and t.get("ok")
-                    for t in turn_tool_trace
+                    for t in _flatten_tool_trace(turn_tool_trace)
                 )
                 and not any(
                     t.get("name") in {"execute_powershell", "execute_python"}
-                    for t in turn_tool_trace
+                    for t in _flatten_tool_trace(turn_tool_trace)
                 )
             ):
                 nudged_unvalidated_code = True
-                discovered_tools.update({"execute_powershell", "execute_python", "read_file", "edit_file", "write_file"})
-                transient_nudges.append({"role": "user", "content": load_prompt("nudge_unvalidated_code")})
+                if forbids_command_execution:
+                    force_final_answer = True
+                    transient_nudges.append({
+                        "role": "user",
+                        "content": "O usuário pediu para não executar comandos/testes. Não execute validação. Informe claramente que os arquivos foram criados, mas a validação não foi executada; não afirme que passou.",
+                    })
+                else:
+                    discovered_tools.update({"execute_powershell", "execute_python", "read_file", "edit_file", "write_file"})
+                    transient_nudges.append({"role": "user", "content": load_prompt("nudge_unvalidated_code")})
                 continue
 
             if (
@@ -1215,20 +2738,40 @@ class AgentRuntime:
             ):
                 nudged_tool_retry = True
                 last_fail = turn_tool_trace[-1]
+                if (
+                    not explicit_urls
+                    and last_fail.get("name") in {
+                        "plugin_nexus_tube_download_youtube_audio",
+                        "plugin_nexus_tube_download_youtube_video",
+                    }
+                ):
+                    retry_prompt = (
+                        "[SISTEMA] O resultado escolhido falhou ou ficou indisponivel. O usuario nao forneceu URL: "
+                        "nao repita nem invente um link. Rechame a mesma ferramenta NexusTube usando `query` "
+                        "com o artista/titulo extraido da mensagem original e `limit` 3. O plugin deve ignorar "
+                        "duplicatas e continuar nos resultados seguintes; relate as falhas reais."
+                    )
+                else:
+                    retry_prompt = load_prompt(
+                        "nudge_tool_retry",
+                        tool_name=last_fail.get("name") or "ferramenta",
+                        error=str(last_fail.get("output_preview") or "erro desconhecido")[:250],
+                    )
                 transient_nudges.append(
                     {
                         "role": "user",
-                        "content": load_prompt(
-                            "nudge_tool_retry",
-                            tool_name=last_fail.get("name") or "ferramenta",
-                            error=str(last_fail.get("output_preview") or "erro desconhecido")[:250],
-                        ),
+                        "content": retry_prompt,
                     }
                 )
                 continue
 
             if tool_calls and all(
-                (tc["function"]["name"], tc["function"]["arguments"]) in executed_call_sigs
+                _runtime_call_signature(
+                    tc["function"]["name"],
+                    tc["function"]["arguments"],
+                    requested_target,
+                    repair_project_imports=is_python_project_request,
+                ) in executed_call_sigs
                 or (
                     tc["function"]["arguments"] in ("{}", "")
                     and any(n == tc["function"]["name"] for n, _ in executed_call_sigs)
@@ -1236,10 +2779,72 @@ class AgentRuntime:
                 for tc in tool_calls
             ):
                 force_final_answer = True
-                transient_nudges.append({"role": "user", "content": load_prompt("nudge_repeat_tool")})
-                continue
+                if not nudged_repeat_tool:
+                    nudged_repeat_tool = True
+                    transient_nudges.append({"role": "user", "content": load_prompt("nudge_repeat_tool")})
+                    continue
+                tool_calls = []
+                full_text = forced_project_final_text or "A ferramenta ja foi executada; vou concluir com o resultado registrado."
 
             if not tool_calls and full_text:
+                if hold_project_response:
+                    test_files_written = any(
+                        item.get("name") in {"write_file", "edit_file"}
+                        and item.get("ok")
+                        and _is_python_test_file(item.get("path"))
+                        for item in _flatten_tool_trace(turn_tool_trace)
+                    )
+                    if (
+                        is_python_project_request
+                        and project_validation_request
+                        and project_files_written
+                        and not test_files_written
+                        and not nudged_missing_project_tests
+                    ):
+                        nudged_missing_project_tests = True
+                        transient_nudges.append({
+                            "role": "user",
+                            "content": (
+                                "[SISTEMA] O projeto tem arquivos Python, mas ainda nao tem arquivos de teste. "
+                                "Crie os testes solicitados em arquivos tests/test_*.py com uma chamada "
+                                "batch_operations. Depois que os arquivos de teste forem gravados, execute "
+                                "run_project_tests. Nao finalize agora."
+                            ),
+                        })
+                        continue
+                    failed_validation = next((
+                        item for item in reversed(project_events)
+                        if item.get("name") in {"run_project_tests", "execute_powershell", "execute_python"}
+                    ), None)
+                    detail = str(
+                        (failed_validation or {}).get("output_preview")
+                        or (failed_validation or {}).get("error")
+                        or "Nenhuma validação bem-sucedida foi registrada."
+                    )[:400]
+                    if project_validation_failures >= 3 and project_files_written:
+                        full_text = (
+                            "Os arquivos foram gravados, mas a validação falhou após três tentativas. "
+                            f"Último erro: {detail}"
+                        )
+                    elif project_files_written:
+                        full_text = (
+                            "Os arquivos foram gravados, mas não consegui confirmar que o projeto funciona. "
+                            f"A validação não passou: {detail}"
+                        )
+                    elif project_directory_exists:
+                        full_text = (
+                            "A pasta do projeto foi criada, mas nenhum arquivo foi gravado e os testes não foram validados. "
+                            f"Detalhe: {detail}"
+                        )
+                    else:
+                        full_text = (
+                            "Não consegui criar nem validar o projeto: nenhuma ferramenta gravou arquivos. "
+                            f"Detalhe: {detail}"
+                        )
+                    yield {
+                        "event": EventType.MESSAGE_UPDATED.value,
+                        "data": {"delta": full_text, "iteration": iteration},
+                    }
                 cleaned_final = re.sub(
                     r"<tool(?:s|_call)>[\s\S]*?(?:</tool(?:s|_call)>|$)",
                     "",
@@ -1357,12 +2962,120 @@ class AgentRuntime:
             db_msgs.append(saved_msg)
             # Executa ferramentas solicitadas pelo modelo dentro dos limites
             for tc in tool_calls:
-                denied = effective_tools is not None and tc["function"]["name"] not in effective_tools
+                t_name = tc["function"]["name"]
+                raw_tool_arguments = tc["function"].get("arguments", "{}")
+                execution_tool = t_name in {"execute_powershell", "execute_python", "run_project_tests", "windows_package", "hyper_v"}
+                not_offered = t_name not in dynamic_tool_names
+                file_change_denied = forbids_file_changes and _tool_call_mutates_files(
+                    t_name, raw_tool_arguments
+                )
+                install_denied = bool(
+                    re.search(r"\b(?:nao|nunca)\s+(?:instale|instalar)\b", intent)
+                    and _tool_call_requests_install(t_name, raw_tool_arguments)
+                )
+                dependency_install_denied = bool(
+                    forbids_dependency_installation
+                    and _tool_call_installs_dependencies(t_name, raw_tool_arguments)
+                )
+                unresolved_file_errors = (
+                    _unresolved_file_mutations(turn_tool_trace)
+                    if t_name == "run_project_tests" and is_python_project_request
+                    else {}
+                )
+                validation_blocked_by_file_errors = bool(unresolved_file_errors)
+                denied = (
+                    not_offered
+                    or (effective_tools is not None and t_name not in effective_tools)
+                    or (forbids_command_execution and execution_tool)
+                    or (forbids_powershell_execution and t_name == "execute_powershell")
+                    or file_change_denied
+                    or install_denied
+                    or dependency_install_denied
+                    or validation_blocked_by_file_errors
+                )
                 if denied or tool_calls_count >= max_tools:
                     err_res = {"ok": False, "error": "Limite máximo de chamadas de ferramenta atingido."}
                     if denied:
-                        err_res["error"] = "Ferramenta indisponível neste modo. Responda com os dados disponíveis."
-                        force_final_answer = True
+                        if validation_blocked_by_file_errors:
+                            file_mutation_retry_count += 1
+                            details = "; ".join(
+                                f"{path}: {error}" for path, error in list(unresolved_file_errors.items())[:6]
+                            )
+                            error_text = (
+                                "Testes bloqueados porque uma ou mais operacoes anteriores de arquivo falharam. "
+                                "Corrija e confirme todas as gravacoes antes de validar. Falhas: " + details
+                            )
+                            err_res["error"] = error_text
+                            if file_mutation_retry_count >= 3:
+                                force_final_answer = True
+                                forced_project_final_text = (
+                                    "Nao validei o projeto: as operacoes de arquivo falharam repetidamente e os testes "
+                                    "nao foram executados. Corrija os erros de gravacao e tente novamente."
+                                )
+                            else:
+                                transient_nudges.append({
+                                    "role": "user",
+                                    "content": (
+                                        "[SISTEMA] Nao execute run_project_tests enquanto houver falha de gravacao. "
+                                        "Use batch_operations com write_file e um campo content completo, ou "
+                                        "edit_file com target e replacement. Confirme que cada operacao de arquivo "
+                                        "retornou ok=true antes de chamar run_project_tests. Erros: " + details
+                                    ),
+                                })
+                            turn_tool_trace.append({
+                                "name": t_name,
+                                "arguments": raw_tool_arguments,
+                                "ok": False,
+                                "error": error_text,
+                                "output_preview": error_text,
+                            })
+                            result_msg = self.session_service.add_message(
+                                db,
+                                session_id=session_id,
+                                role=MessageRole.TOOL,
+                                content=json.dumps({"ok": False, "error": error_text}, ensure_ascii=False),
+                                metadata={"tool_call_id": tc["id"], "tool_name": t_name},
+                            )
+                            db_msgs.append(result_msg)
+                            yield self.event_bus.emit(
+                                db,
+                                EventType.AGENT_TOOL_RESULT,
+                                {"ok": False, "tool_name": t_name, "error": error_text},
+                                session_id=session_id,
+                            )
+                            continue
+                        if not_offered:
+                            err_res["error"] = (
+                                "Tool not offered for this step. For project file changes, use the available "
+                                "batch_operations tool; do not call individual create_directory/write_file/edit_file tools."
+                            )
+                            executed_call_sigs.add(_tool_call_signature(
+                                t_name, tc["function"].get("arguments", "{}"), requested_target
+                            ))
+                        else:
+                            if file_change_denied and project_validation_request:
+                                err_res["error"] = (
+                                    "Escrita bloqueada porque o usuÃ¡rio pediu apenas validar sem alterar arquivos. "
+                                    "A validaÃ§Ã£o continua permitida: execute run_project_tests no projeto indicado, "
+                                    "sem tentar gravar ou editar arquivos."
+                                )
+                                transient_nudges.append({
+                                    "role": "user",
+                                    "content": (
+                                        "[SISTEMA] Uma tentativa de escrita foi bloqueada. O usuÃ¡rio pediu validaÃ§Ã£o "
+                                        "sem modificaÃ§Ãµes; nÃ£o tente escrever novamente. Use run_project_tests com "
+                                        "o caminho e framework solicitados, e relate apenas o resultado real."
+                                    ),
+                                })
+                            else:
+                                err_res["error"] = (
+                                    "Execution blocked: user explicitly asked not to run commands."
+                                    if forbids_command_execution and execution_tool
+                                    else "File changes blocked: user explicitly asked not to modify files or install dependencies."
+                                    if file_change_denied or install_denied or dependency_install_denied
+                                    else "Tool unavailable in this mode; answer with available information."
+                                )
+                                force_final_answer = True
                     denied_msg = self.session_service.add_message(
                         db,
                         session_id=session_id,
@@ -1374,9 +3087,70 @@ class AgentRuntime:
                     continue
 
                 tool_calls_count += 1
-                t_name = tc["function"]["name"]
                 t_args = tc["function"]["arguments"]
-                executed_call_sigs.add((t_name, t_args))
+                if t_name in {
+                    "plugin_nexus_tube_download_youtube_audio",
+                    "plugin_nexus_tube_download_youtube_video",
+                }:
+                    try:
+                        media_args = json.loads(t_args) if isinstance(t_args, str) else t_args
+                    except (TypeError, json.JSONDecodeError):
+                        media_args = None
+                    normalized_media_args = _normalize_media_download_arguments(
+                        t_name, media_args, user_message
+                    )
+                    if normalized_media_args is not media_args:
+                        # Small local models sometimes hallucinate a YouTube URL instead
+                        # of using NexusTube search. Never download that guessed ID.
+                        t_args = json.dumps(normalized_media_args, ensure_ascii=False)
+                if t_name == "run_project_tests":
+                    try:
+                        project_args = json.loads(t_args) if isinstance(t_args, str) else t_args
+                    except (TypeError, json.JSONDecodeError):
+                        project_args = None
+                    normalized_project_args = _normalize_tool_arguments(t_name, project_args)
+                    requested_framework = _requested_test_framework(user_message)
+                    if requested_framework and isinstance(normalized_project_args, dict):
+                        normalized_project_args["framework"] = requested_framework
+                    if normalized_project_args is not project_args:
+                        t_args = json.dumps(normalized_project_args, ensure_ascii=False)
+                if t_name in {"batch_operations", "write_file", "edit_file"}:
+                    try:
+                        project_file_args = json.loads(t_args) if isinstance(t_args, str) else t_args
+                    except (TypeError, json.JSONDecodeError):
+                        project_file_args = None
+                    original_project_file_args = project_file_args
+                    if t_name == "batch_operations":
+                        project_file_args = _normalize_batch_file_aliases(project_file_args)
+                    normalized_file_args = _normalize_requested_test_paths(
+                        t_name, project_file_args, user_message, requested_target,
+                    )
+                    if normalized_file_args is not original_project_file_args:
+                        t_args = json.dumps(normalized_file_args, ensure_ascii=False)
+                if requested_target:
+                    try:
+                        parsed_args = json.loads(t_args) if isinstance(t_args, str) else t_args
+                    except (TypeError, json.JSONDecodeError):
+                        parsed_args = None
+                    if isinstance(parsed_args, dict):
+                        t_args = json.dumps(
+                            _rebase_requested_paths(t_name, parsed_args, requested_target),
+                            ensure_ascii=False,
+                        )
+                if t_name == "run_project_tests" and is_python_project_request:
+                    try:
+                        parsed_args = json.loads(t_args) if isinstance(t_args, str) else t_args
+                    except (TypeError, json.JSONDecodeError):
+                        parsed_args = None
+                    if isinstance(parsed_args, dict):
+                        parsed_args.setdefault("repair_missing_imports", True)
+                        requested_functions = _requested_module_functions(user_message)
+                        if requested_functions:
+                            parsed_args["required_module_functions"] = requested_functions
+                        if _user_forbids_wildcard_imports(user_message):
+                            parsed_args["forbid_wildcard_imports"] = True
+                        t_args = json.dumps(parsed_args, ensure_ascii=False)
+                executed_call_sigs.add(_tool_call_signature(t_name, t_args, requested_target))
 
                 yield self.event_bus.emit(
                     db,
@@ -1390,7 +3164,7 @@ class AgentRuntime:
                     session_id=session_id,
                 )
 
-                if t_name in ("execute_powershell", "execute_python", "windows_package", "hyper_v",
+                if t_name in ("execute_powershell", "execute_python", "run_project_tests", "windows_package", "hyper_v",
                               "generate_image", "generate_3d", "generate_video", "text_to_speech", "transcribe_audio"):
                     out_queue: asyncio.Queue = asyncio.Queue()
                     loop = asyncio.get_running_loop()
@@ -1418,6 +3192,102 @@ class AgentRuntime:
                         tool_output_sink_var.reset(sink_token)
                 else:
                     exec_res = await self.tool_executor.execute(t_name, t_args)
+                if (
+                    t_name == "run_project_tests"
+                    and exec_res.ok
+                    and isinstance(exec_res.output, dict)
+                    and exec_res.output.get("ok") is True
+                    and (is_project_request or project_validation_request)
+                    and not _has_explicit_project_followup(intent)
+                ):
+                    test_output = "\n".join(
+                        part.strip()
+                        for part in (exec_res.output.get("stdout"), exec_res.output.get("stderr"))
+                        if isinstance(part, str) and part.strip()
+                    )
+                    pytest_summary = re.search(r"\b(\d+) passed(?: in ([\d.]+s))?", test_output)
+                    unittest_summary = re.search(r"Ran (\d+) tests? in ([\d.]+s)", test_output)
+                    if pytest_summary:
+                        count, elapsed = pytest_summary.groups()
+                        summary = f"{count} {'teste passou' if count == '1' else 'testes passaram'}"
+                        if elapsed:
+                            summary += f" em {elapsed}"
+                    elif unittest_summary and re.search(r"\bOK\b", test_output):
+                        count, elapsed = unittest_summary.groups()
+                        summary = f"{count} {'teste passou' if count == '1' else 'testes passaram'} em {elapsed}"
+                    else:
+                        summary = next(
+                            (line.strip() for line in reversed(test_output.splitlines()) if line.strip()),
+                            "código de saída 0",
+                        )
+                    repairs = exec_res.output.get("auto_repairs") or []
+                    if repairs and isinstance(repairs[0], dict):
+                        repair_file = str(repairs[0].get("file") or "arquivo de teste")
+                        repair_change = str(repairs[0].get("change") or "import ausente")
+                        summary += f" Import corrigido em {repair_file}: {repair_change}."
+                    forced_project_final_text = (
+                        f"Validação concluída com sucesso ({exec_res.output.get('framework', 'testes locais')}): "
+                        f"{summary[:180]}"
+                    )
+                    force_final_answer = True
+                elif (
+                    t_name == "run_project_tests"
+                    and (is_project_request or project_validation_request)
+                    and not exec_res.ok
+                ):
+                    project_validation_failures += 1
+                    validation_output = exec_res.output or exec_res.error
+                    missing_api = tuple(sorted({
+                        name for name in (validation_output.get("missing_module_functions", [])
+                                          if isinstance(validation_output, dict) else [])
+                        if isinstance(name, str)
+                    }))
+                    repeated_contract = False
+                    if missing_api:
+                        repeated_contract_failures[missing_api] = repeated_contract_failures.get(missing_api, 0) + 1
+                        repeated_contract = repeated_contract_failures[missing_api] >= 2
+                    guidance = _project_validation_guidance(
+                        validation_output,
+                        turn_tool_trace,
+                        requested_target,
+                        user_message,
+                    )
+                    if repeated_contract:
+                        force_final_answer = True
+                        forced_project_final_text = (
+                            "A validacao continua bloqueada: as funcoes publicas "
+                            + ", ".join(missing_api)
+                            + " continuam ausentes no nivel do modulo apos uma tentativa de reparo. "
+                              "Interrompi novas edicoes para evitar sobrescrever mais arquivos."
+                        )
+                        guidance = (
+                            "[SISTEMA] A mesma falha de contrato de API ocorreu novamente apos uma tentativa de reparo. "
+                            "Nao faca novas alteracoes nem repita testes; informe a falha real e os nomes ausentes."
+                        )
+                    transient_nudges.append({
+                        "role": "user",
+                        "content": "[SISTEMA] " + guidance,
+                    })
+                    if project_validation_failures >= 3:
+                        failure = str(exec_res.output or exec_res.error or "falha desconhecida")[:300]
+                        forced_project_final_text = (
+                            "Não consegui validar o projeto após três tentativas de teste. "
+                            f"Último erro: {failure}"
+                        )
+                        force_final_answer = True
+                if (
+                    required_calculation
+                    and t_name == "calculate"
+                    and exec_res.ok
+                    and isinstance(exec_res.output, dict)
+                    and isinstance(exec_res.output.get("result"), (int, float))
+                ):
+                    exact_calculation_result = exec_res.output["result"]
+                    force_final_answer = True
+                    transient_nudges.append({
+                        "role": "user",
+                        "content": f"A ferramenta calculate confirmou o resultado {exact_calculation_result}. Responda apenas com esse valor exato.",
+                    })
                 if t_name == "execute_powershell" and not exec_res.ok:
                     failure_text = str(exec_res.output or exec_res.error or "").casefold()
                     missing_command = any(marker in failure_text for marker in (
@@ -1433,7 +3303,15 @@ class AgentRuntime:
                             "content": load_prompt("nudge_command_not_found"),
                         })
                 res_payload = exec_res.model_dump()
-                if (t_name == media_tool or (t_name == "generate_image" and
+                if t_name in {
+                    "plugin_nexus_tube_download_youtube_audio",
+                    "plugin_nexus_tube_download_youtube_video",
+                }:
+                    # Do not ask a local model to paraphrase a tool failure or invent
+                    # a successful download. The plugin result is the source of truth.
+                    media_reply = _media_download_reply(exec_res.output, exec_res.error)
+                    force_final_answer = True
+                elif (t_name == media_tool or (t_name == "generate_image" and
                     re.match(r"^(?:gere|crie|faca|gerar|criar) (?:uma )?imagem\b", intent)
                     and not re.search(r"\b(?:depois|em seguida|tambem|video|3d|audio)\b", intent))
                     or (t_name == "text_to_speech" and (narration or not exec_res.ok))):
@@ -1450,8 +3328,28 @@ class AgentRuntime:
                         "duration_ms": exec_res.duration_ms,
                         "error": exec_res.error,
                         "output_preview": str(exec_res.output)[:800] if exec_res.output is not None else None,
+                        "batch_results": (
+                            exec_res.output.get("results")
+                            if t_name == "batch_operations" and isinstance(exec_res.output, dict)
+                            else None
+                        ),
                     }
                 )
+                if (
+                    forbids_command_execution
+                    and t_name == "batch_operations"
+                    and isinstance(exec_res.output, dict)
+                    and any(
+                        item.get("op") in {"write_file", "edit_file"} and item.get("ok")
+                        for item in exec_res.output.get("results", [])
+                        if isinstance(item, dict)
+                    )
+                ):
+                    force_final_answer = True
+                    transient_nudges.append({
+                        "role": "user",
+                        "content": "O lote solicitado foi concluído. Não faça novas alterações nem execute comandos/testes. Resuma apenas os arquivos realmente criados e deixe claro que não foram validados por execução.",
+                    })
                 if exec_res.ok and isinstance(exec_res.output, dict):
                     if exec_res.output.get("markdown") and exec_res.output.get("artifact"):
                         collected_artifact_markdowns.append(str(exec_res.output["markdown"]))
@@ -1468,7 +3366,8 @@ class AgentRuntime:
                                 active_skills = self.skill_registry.select_relevant(skill_prompt, [chosen, *ids])
                                 discovered_tools.update(active_skills[0].required_tools if active_skills else [])
                                 yield self.event_bus.emit(
-                                    db, EventType.AGENT_PLANNING, {"skills": [s.name for s in active_skills]},
+                                    db, EventType.AGENT_PLANNING,
+                                    {"skills": [s.name for s in active_skills], "skill_ids": [s.id for s in active_skills]},
                                     session_id=session_id, persist=False,
                                 )
                     if t_name == "web_search":

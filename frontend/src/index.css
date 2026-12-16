@@ -2,6 +2,22 @@
 @tailwind components;
 @tailwind utilities;
 
+@keyframes nexus-progress-indeterminate {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(320%); }
+}
+
+.nexus-progress-indeterminate {
+  animation: nexus-progress-indeterminate 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nexus-progress-indeterminate {
+    animation: none;
+    transform: translateX(100%);
+  }
+}
+
 html,
 body,
 #root {

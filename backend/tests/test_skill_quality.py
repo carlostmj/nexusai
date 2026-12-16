@@ -64,6 +64,22 @@ def test_skill_files_have_local_docs_and_consistent_metadata():
     assert len(seen) == 25
 
 
+def test_python_validation_skills_select_project_test_runner():
+    registry = SkillRegistry(ROOT / "skills")
+    for skill_id in ("python_developer", "code_validator"):
+        skill = registry._skills[skill_id]
+        assert "run_project_tests" in skill.required_tools
+        assert "execute_python" in skill.instructions
+        assert "run_project_tests" in skill.instructions
+
+
+def test_media_downloader_skill_uses_artist_search_and_duplicate_filtering():
+    skill = SkillRegistry(ROOT / "skills")._skills["media_downloader"]
+    assert "query" in skill.instructions
+    assert "artista" in skill.instructions
+    assert "duplicidade" in skill.instructions
+
+
 def test_greeting_does_not_activate_unrelated_skills():
     registry = SkillRegistry(ROOT / "skills")
     assert registry.select_relevant("ola, tudo bem?") == []
@@ -80,6 +96,19 @@ def test_unrelated_skills_are_not_selected_by_lexical_collisions():
     for prompt, unrelated_skill in cases.items():
         selected = {skill.id for skill in registry.select_relevant(prompt)}
         assert unrelated_skill not in selected, f"{unrelated_skill} selecionada sem contexto para: {prompt}"
+
+
+def test_broad_action_verbs_do_not_activate_unrelated_domain_skills():
+    registry = SkillRegistry(ROOT / "skills")
+    cases = {
+        "instale as dependencias npm neste projeto React": ("web_ui_developer", "windows_software"),
+        "baixe o pacote de dependencias Python com pip": ("python_developer", "media_downloader"),
+        "crie um video explicativo sobre como instalar um programa": ("video_producer", "windows_software"),
+    }
+    for prompt, (expected, unrelated) in cases.items():
+        selected = {skill.id for skill in registry.select_relevant(prompt)}
+        assert expected in selected, f"{expected} nao selecionada para: {prompt}; obtido={selected}"
+        assert unrelated not in selected, f"{unrelated} selecionada sem contexto para: {prompt}"
 
 
 def test_cli_replaces_unrepresentable_terminal_glyphs(monkeypatch):

@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
-import { Cpu, Download, HardDrive, Loader2, RefreshCw, Search, Settings2, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Activity, AlertCircle, CheckCircle2, Cpu, Download, HardDrive, Loader2, MemoryStick, RefreshCw, Search, Settings2, Sparkles, X } from "lucide-react";
 import { api } from "../services/api";
+import type { ModelRecommendationsResponse } from "../types/api";
 
 const QUICK_PIPELINES = [
   { key: "all", label: "Todos" },
@@ -44,8 +45,8 @@ const PIPELINE_FILTERS = [
   { key: "text-classification", label: "Classificação de Texto", category: "nlp" },
 ];
 
-export const ModelHubPanel: React.FC = () => {
-  const [hubTab, setHubTab] = useState<"search" | "engines" | "downloads">("search");
+export const ModelHubPanel: React.FC<{ mode?: "hub" | "engines"; onResourcesChanged?: () => Promise<void> }> = ({ mode = "hub", onResourcesChanged }) => {
+  const [hubTab, setHubTab] = useState<"search" | "downloads" | "recommendations">("search");
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof api.ecosystemOverview>> | null>(null);
   const [engines, setEngines] = useState<Awaited<ReturnType<typeof api.ecosystemEngines>>["engines"]>([]);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -60,13 +61,24 @@ export const ModelHubPanel: React.FC = () => {
   const [repoFiles, setRepoFiles] = useState<Awaited<ReturnType<typeof api.hubFiles>>["files"]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [downloads, setDownloads] = useState<Awaited<ReturnType<typeof api.hubListDownloads>>["jobs"]>([]);
+  const [recommendations, setRecommendations] = useState<ModelRecommendationsResponse | null>(null);
+  const [loadingRecommendations, setLoadingRecommendations] = useState(false);
+  const [recommendationError, setRecommendationError] = useState("");
+  const [benchmarkingModel, setBenchmarkingModel] = useState<string | null>(null);
+  const [benchmarkMessage, setBenchmarkMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const previousEngineStates = useRef<Record<string, string>>({});
+  const previousDownloadStates = useRef<Record<string, string>>({});
 
   const loadOverview = async () => {
     try {
       const [ov, eng] = await Promise.all([api.ecosystemOverview(), api.ecosystemEngines()]);
       setOverview(ov);
       setEngines(eng.engines || []);
+      const states = Object.fromEntries((eng.engines || []).map((item) => [item.id, item.job?.status || (item.installed ? "completed" : "idle")]));
+      const installationCompleted = Object.entries(states).some(([id, status]) => previousEngineStates.current[id] === "installing" && status === "completed");
+      previousEngineStates.current = states;
+      if (installationCompleted) void onResourcesChanged?.();
     } catch {}
   };
 
@@ -74,13 +86,33 @@ export const ModelHubPanel: React.FC = () => {
     try {
       const res = await api.hubListDownloads();
       setDownloads(res.jobs || []);
+      const states = Object.fromEntries((res.jobs || []).map((item) => [item.id, item.status]));
+      const downloadCompleted = Object.entries(states).some(([id, status]) => previousDownloadStates.current[id] === "downloading" && status === "completed");
+      previousDownloadStates.current = states;
+      if (downloadCompleted) void onResourcesChanged?.();
     } catch {}
+  };
+
+  const loadRecommendations = async () => {
+    setLoadingRecommendations(true);
+    setRecommendationError("");
+    try {
+      setRecommendations(await api.modelRecommendations());
+    } catch (err: any) {
+      setRecommendationError(err?.message || "NÃ£o foi possÃ­vel analisar o hardware local.");
+    } finally {
+      setLoadingRecommendations(false);
+    }
   };
 
   useEffect(() => {
     loadOverview();
     loadDownloads();
   }, []);
+
+  useEffect(() => {
+    if (mode === "hub" && hubTab === "recommendations") void loadRecommendations();
+  }, [mode, hubTab]);
 
   useEffect(() => {
     const hasActiveDl = downloads.some((d) => d.status === "downloading");
@@ -147,16 +179,56 @@ export const ModelHubPanel: React.FC = () => {
   const ramMb = overview?.hardware.ram_total_mb || 0;
   const activeDownloadsCount = downloads.filter((d) => d.status === "downloading").length;
 
+  const searchRecommendedModels = async () => {
+    if (!recommendations) return;
+    const { query: suggestedQuery } = recommendations.search_hint;
+    setHubTab("search");
+    setPipeline("text-generation");
+    setOnlyGguf(true);
+    setQuery(suggestedQuery);
+    setSelectedRepo(null);
+    setSearching(true);
+    setError(null);
+    try {
+      const res = await api.hubSearch(suggestedQuery, "text-generation", true);
+      setResults(res.models || []);
+    } catch (err: any) {
+      setError(err?.message || "Erro ao buscar modelos compatÃ­veis.");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const benchmarkLocalModel = async (filename: string) => {
+    setBenchmarkingModel(filename);
+    setBenchmarkMessage("");
+    try {
+      const result = await api.benchmarkModel("llama_cpp_local", filename, false);
+      if (!result.ok) throw new Error(result.error || "O benchmark nÃ£o concluiu.");
+      setBenchmarkMessage(
+        `MediÃ§Ã£o salva: ${Number(result.best_gen_tps || 0).toFixed(1)} tokens/s na geraÃ§Ã£o. O perfil ativo nÃ£o foi alterado.`
+      );
+      await loadRecommendations();
+    } catch (err: any) {
+      setBenchmarkMessage(err?.message || "NÃ£o foi possÃ­vel medir este modelo.");
+    } finally {
+      setBenchmarkingModel(null);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-base font-semibold text-white">Model Hub & Ecossistema</h2>
+          <h2 className="text-base font-semibold text-white">{mode === "engines" ? "Engines do NexusAI" : "Model Hub"}</h2>
           <p className="mt-0.5 text-xs text-zinc-400">
-            Baixe modelos do Hugging Face, gerencie motores locais e acompanhe downloads.
+            {mode === "engines"
+              ? "Instale e acompanhe os motores locais usados pelas modalidades do NexusAI."
+              : "Pesquise modelos e acompanhe downloads."}
           </p>
         </div>
 
+        {mode === "hub" && (
         <div className="inline-flex shrink-0 rounded-xl border border-white/10 bg-white/[0.03] p-1 text-xs">
           <button
             type="button"
@@ -170,16 +242,6 @@ export const ModelHubPanel: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setHubTab("engines")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
-              hubTab === "engines" ? "bg-white/15 font-medium text-white" : "text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            <Cpu className="h-3.5 w-3.5" />
-            <span>Motores ({engines.filter((e) => e.installed).length}/{engines.length})</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setHubTab("downloads")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
               hubTab === "downloads" ? "bg-white/15 font-medium text-white" : "text-zinc-400 hover:text-zinc-200"
@@ -188,10 +250,21 @@ export const ModelHubPanel: React.FC = () => {
             <Download className="h-3.5 w-3.5" />
             <span>Downloads{activeDownloadsCount > 0 ? ` (${activeDownloadsCount})` : ""}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setHubTab("recommendations")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+              hubTab === "recommendations" ? "bg-white/15 font-medium text-white" : "text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Para meu PC</span>
+          </button>
         </div>
+        )}
       </div>
 
-      {hubTab === "engines" && overview && (
+      {mode === "engines" && overview && (
         <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-200">
@@ -230,7 +303,7 @@ export const ModelHubPanel: React.FC = () => {
         </div>
       )}
 
-      {hubTab === "engines" && engines.length > 0 && (
+      {mode === "engines" && engines.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <div className="text-xs font-medium text-zinc-300">Motores Locais</div>
@@ -385,7 +458,165 @@ export const ModelHubPanel: React.FC = () => {
         </div>
       )}
 
-      {hubTab === "downloads" && (
+      {mode === "hub" && hubTab === "recommendations" && (
+        <div className="space-y-4">
+          <section className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="rounded-lg bg-emerald-500/10 p-2 text-emerald-300"><Sparkles className="h-4 w-4" /></div>
+                <div>
+                  <h3 className="text-sm font-semibold text-white">AnÃ¡lise tÃ©cnica deste computador</h3>
+                  <p className="mt-1 max-w-2xl text-[11px] leading-relaxed text-zinc-400">
+                    As recomendaÃ§Ãµes usam sua RAM, GPU, VRAM e os GGUFs que jÃ¡ estÃ£o instalados. Benchmarks feitos aqui ajudam a ordenar os modelos com mediÃ§Ãµes reais.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={loadingRecommendations}
+                onClick={() => void loadRecommendations()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[11px] text-zinc-300 transition hover:bg-white/10 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${loadingRecommendations ? "animate-spin" : ""}`} />
+                Atualizar anÃ¡lise
+              </button>
+            </div>
+          </section>
+
+          {recommendationError && (
+            <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
+              {recommendationError}
+            </div>
+          )}
+          {loadingRecommendations && !recommendations && (
+            <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.02] p-5 text-xs text-zinc-400">
+              <Loader2 className="h-4 w-4 animate-spin" /> Lendo hardware e modelos locais...
+            </div>
+          )}
+
+          {recommendations && (() => {
+            const hw = recommendations.hardware;
+            const totalVram = hw.vram_total_mb / 1024;
+            const freeVram = hw.vram_free_mb / 1024;
+            const baselineCtx = Number(hw.recommended.context_window || 0);
+            const fitStyle: Record<string, string> = {
+              gpu: "bg-emerald-500/15 text-emerald-300",
+              gpu_after_unload: "bg-amber-500/15 text-amber-300",
+              hybrid: "bg-amber-500/15 text-amber-300",
+              cpu: "bg-sky-500/15 text-sky-300",
+              insufficient: "bg-red-500/15 text-red-300",
+            };
+            return (
+              <>
+                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                  <div className="rounded-xl border border-white/10 bg-white/[0.025] p-3.5">
+                    <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wide text-zinc-500"><Activity className="h-3.5 w-3.5 text-emerald-400" />GPU</div>
+                    <div className="mt-2 truncate text-xs font-semibold text-zinc-100" title={hw.gpu_name}>{hw.gpu_name || "NÃ£o detectada"}</div>
+                    <div className="mt-1 text-[11px] text-zinc-400">{hw.vulkan_available ? "Vulkan disponÃ­vel" : "Sem aceleraÃ§Ã£o Vulkan detectada"}{hw.cuda_available ? " Â· CUDA" : ""}</div>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[0.025] p-3.5">
+                    <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wide text-zinc-500"><HardDrive className="h-3.5 w-3.5 text-sky-400" />VRAM</div>
+                    <div className="mt-2 text-xs font-semibold text-zinc-100">{totalVram ? `${totalVram.toFixed(1)} GB total` : "Sem VRAM dedicada"}</div>
+                    <div className="mt-1 text-[11px] text-zinc-400">{freeVram ? `${freeVram.toFixed(1)} GB livres agora` : "MemÃ³ria livre indisponÃ­vel"}</div>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[0.025] p-3.5">
+                    <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wide text-zinc-500"><MemoryStick className="h-3.5 w-3.5 text-violet-400" />RAM</div>
+                    <div className="mt-2 text-xs font-semibold text-zinc-100">{hw.total_ram_gb.toFixed(1)} GB total</div>
+                    <div className="mt-1 text-[11px] text-zinc-400">{hw.free_ram_gb.toFixed(1)} GB disponÃ­veis</div>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[0.025] p-3.5">
+                    <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wide text-zinc-500"><Cpu className="h-3.5 w-3.5 text-amber-300" />CPU</div>
+                    <div className="mt-2 text-xs font-semibold text-zinc-100">{hw.cpu_threads} threads lÃ³gicas</div>
+                    <div className="mt-1 text-[11px] text-zinc-400">Contexto inicial sugerido: {baselineCtx ? `${Math.round(baselineCtx / 1024)}k` : "automÃ¡tico"}</div>
+                  </div>
+                </div>
+
+                {hw.free_ram_gb < 3 && (
+                  <div role="status" className="flex items-start gap-2 rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-3.5 py-3 text-[11px] leading-relaxed text-amber-100/90">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                    <span><strong className="font-semibold text-amber-200">Pouca RAM livre neste momento:</strong> {hw.free_ram_gb.toFixed(1)} GB. A estimativa de VRAM não elimina a pressão de memória do Windows; feche aplicativos antes de carregar modelos maiores.</span>
+                  </div>
+                )}
+
+                <section className="flex flex-col gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.045] p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-emerald-200">Faixa sugerida para novos downloads</div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-zinc-300">{recommendations.search_hint.reason}</p>
+                    <div className="mt-2 inline-flex rounded-md bg-black/25 px-2 py-1 font-mono text-[10px] text-zinc-300">{recommendations.search_hint.query}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void searchRecommendedModels()}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-3 py-2 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/25"
+                  >
+                    <Search className="h-3.5 w-3.5" /> Buscar compatÃ­veis
+                  </button>
+                </section>
+
+                <section className="space-y-2.5">
+                  <div className="flex flex-wrap items-end justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-semibold text-zinc-100">Modelos locais como referÃªncia</h3>
+                      <p className="mt-1 text-[10px] text-zinc-500">Ordenados por compatibilidade estimada; modelos medidos neste PC ganham prioridade dentro da mesma faixa. O benchmark pode ocupar a GPU por atÃ© 2 minutos.</p>
+                    </div>
+                    <span className="text-[10px] text-zinc-500">{recommendations.models.length} GGUF{recommendations.models.length === 1 ? "" : "s"} local{recommendations.models.length === 1 ? "" : "is"}</span>
+                  </div>
+                  {benchmarkMessage && (
+                    <div role="status" className="rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] text-zinc-300">{benchmarkMessage}</div>
+                  )}
+                  {recommendations.models.length === 0 ? (
+                    <div className="rounded-xl border border-white/10 bg-white/[0.02] p-5 text-center text-xs text-zinc-500">
+                      Ainda nÃ£o hÃ¡ modelos GGUF locais para comparar. Busque um modelo compatÃ­vel acima e instale pelo Hub.
+                    </div>
+                  ) : (
+                    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                      {recommendations.models.map((model) => (
+                        <article key={model.filename} className="flex min-w-0 flex-col rounded-xl border border-white/10 bg-white/[0.025] p-3.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h4 className="truncate text-xs font-semibold text-zinc-100" title={model.filename}>{model.display_name || model.alias}</h4>
+                              <div className="mt-1 text-[10px] text-zinc-500">{model.task} Â· GGUF {model.size_gb?.toFixed(2) ?? "?"} GB Â· contexto {Math.round(model.context_window / 1024)}k</div>
+                            </div>
+                            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-medium ${fitStyle[model.fit] || "bg-white/10 text-zinc-300"}`}>{model.fit_label}</span>
+                          </div>
+                          <p className="mt-2 min-h-8 text-[10px] leading-relaxed text-zinc-400">{model.explanation}</p>
+                          <div className="mt-2 flex flex-wrap gap-1.5 text-[9px]">
+                            <span className="rounded bg-white/[0.06] px-1.5 py-1 text-zinc-400">GPU ~{model.estimated_vram_gb} GB</span>
+                            <span className="rounded bg-white/[0.06] px-1.5 py-1 text-zinc-400">RAM ~{model.estimated_ram_gb} GB</span>
+                            {model.active && <span className="rounded bg-emerald-500/10 px-1.5 py-1 text-emerald-300">Ativo</span>}
+                          </div>
+                          <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+                            {model.measured_here && model.measured_tps ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] text-emerald-300" title={model.benchmark?.gpu_name || "Benchmark local"}>
+                                <CheckCircle2 className="h-3 w-3" /> {model.measured_tps.toFixed(1)} tokens/s medidos
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-zinc-500">Ainda sem mediÃ§Ã£o local</span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={Boolean(benchmarkingModel)}
+                              onClick={() => void benchmarkLocalModel(model.filename)}
+                              title="Executa llama-bench e guarda a mediÃ§Ã£o deste computador sem alterar o perfil ativo."
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2 py-1 text-[10px] text-zinc-300 transition hover:bg-white/10 disabled:opacity-50"
+                            >
+                              {benchmarkingModel === model.filename ? <Loader2 className="h-3 w-3 animate-spin" /> : <Activity className="h-3 w-3" />}
+                              {benchmarkingModel === model.filename ? "Medindo" : "Medir"}
+                            </button>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                  <p className="flex items-start gap-1.5 text-[10px] leading-relaxed text-zinc-500"><AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />{recommendations.estimate_note}</p>
+                </section>
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {mode === "hub" && hubTab === "downloads" && (
         <div className="space-y-2.5">
           <div className="text-xs font-medium text-zinc-300">Fila de Downloads</div>
           {downloads.length === 0 ? (
@@ -436,7 +667,7 @@ export const ModelHubPanel: React.FC = () => {
         </div>
       )}
 
-      {hubTab === "search" && (
+      {mode === "hub" && hubTab === "search" && (
       <>
       <form onSubmit={handleSearch} className="space-y-3">
         <div className="flex flex-wrap gap-2">

@@ -33,7 +33,7 @@ O ambiente Python fica dentro de `backend\.venv`; dependências de desenvolvimen
 ## Configurar um provedor
 
 1. Inicie um servidor de modelo compatível ou abra a interface do NexusAI.
-2. Acesse **Configurações → Modelos** e selecione ou adicione um provedor.
+2. Acesse **Configurações → Provedores** e selecione ou adicione um provedor.
 3. Para um runtime local, informe o endpoint e o identificador de modelo aceitos por esse runtime. O padrão inicial do backend usa `http://127.0.0.1:8080`.
 4. Para um provedor remoto, insira a chave na configuração local do NexusAI. Não coloque chaves em arquivos rastreados pelo Git nem em exemplos/documentação.
 5. Confira a conexão pela tela de modelos ou pela CLI (`status` e `models`).

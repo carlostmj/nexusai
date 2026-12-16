@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     default_llm_url: str = "http://127.0.0.1:8080"
     default_llm_model: str = "Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M"
     default_context_window: int = 32768
+    llama_model_start_timeout_seconds: int = 600
 
     agent_max_iterations: int = 60
     agent_max_tool_calls: int = 120
@@ -55,6 +56,9 @@ class Settings(BaseSettings):
     data_dir: Path = DATA_DIR
     logs_dir: Path = DATA_DIR / "logs"
     artifacts_dir: Path = NEXUS_HOME / "artifacts"
+    plugins_dir: Path = NEXUS_HOME / "plugins"
+    system_plugins_dir: Path = Path(__file__).resolve().parent / "plugins" / "system"
+    plugin_state_path: Path = NEXUS_HOME / "plugin-state.json"
     engine_dir: Path = PROJECT_ROOT / "engine"
     models_dir: Path = PROJECT_ROOT / "models"
     llama_port: int = 8080
