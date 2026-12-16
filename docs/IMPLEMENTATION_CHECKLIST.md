@@ -61,6 +61,8 @@ Referência: [arquitetura atual do NexusAI](./NEXUSAI_ECOSYSTEM_ARCHITECTURE.md)
 
 ## Validações locais recentes
 - [x] CLI interativa com Qwen local: chamada de ferramenta `calculate` conferida ao vivo (`43 × 17 = 731`)
+- [x] CLI interativa com Qwen2.5-Coder-3B local: projeto Python criado com uma chamada `batch_operations` (3 arquivos), seguido por `run_project_tests`; `unittest` aprovou 2 testes. Execução independente dos testes e conversões CLI (0 °C → 32 °F; 32 °F → 0 °C) também passaram. Turno do agente: 49,4 s neste PC.
+- [x] Web SSE com o provedor local ativo: `calculate` executou `2387 × 49`, retornou `116963` e persistiu usuário, chamada da ferramenta, resultado e resposta na sessão. Nenhum provedor de nuvem foi selecionado nesses testes.
 - [x] Fluxo do agente para NexusTube: ID de vídeo alucinado convertido em pesquisa por artista; plugin simulado, sem rede nem download, e resposta limitada ao resultado verificado
 - [x] Quantidade NexusTube aplicada deterministicamente: três por padrão, quantidade explícita respeitada e teto de cinco; Qwen local e handler simulado confirmaram `query=Natanzinho, limit=3`
 - [x] Consulta de URL em Web SSE e CLI com Qwen local: `web_fetch` executado e fonte oficial exposta nos dois clientes
