@@ -499,6 +499,44 @@ async def test_run_project_tests_repairs_unambiguous_missing_function_import(tmp
 
 
 @pytest.mark.asyncio
+async def test_run_project_tests_repairs_unambiguous_missing_module_import(tmp_path, monkeypatch):
+    from app.engines.tools.builtin import active_session_var
+
+    scratch = tmp_path / "session_scratch"
+    project = scratch / "nexus_goal_smoke"
+    (project / "nexus_goal_smoke").mkdir(parents=True)
+    (project / "tests").mkdir()
+    (project / "nexus_goal_smoke" / "calculator.py").write_text(
+        "class Calculator:\n    def add(self, a, b): return a + b\n", encoding="utf-8",
+    )
+    test_file = project / "tests" / "test_calculator.py"
+    test_file.write_text(
+        "import unittest\nfrom nexus_goal_smoke.nexus_goal_smoke import Calculator\n\n"
+        "class TestCalculator(unittest.TestCase):\n"
+        "    def test_add(self): self.assertEqual(Calculator().add(2, 3), 5)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("app.engines.tools.builtin.get_session_scratch_dir", lambda _sid: scratch)
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path / "workspace")
+    token = active_session_var.set("missing-module-import-session")
+    try:
+        result = await ToolExecutor(registry).execute("run_project_tests", {
+            "path": "scratch/nexus_goal_smoke", "framework": "unittest", "repair_missing_imports": True,
+        })
+    finally:
+        active_session_var.reset(token)
+
+    assert result.ok is True, result
+    assert "Ran 1 test" in result.output["stderr"]
+    assert result.output["auto_repairs"] == [{
+        "file": "tests/test_calculator.py",
+        "change": "from nexus_goal_smoke.calculator import Calculator (módulo de teste inexistente)",
+    }]
+    assert "from nexus_goal_smoke.calculator import Calculator" in test_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("validation_ok", [True, False])
 async def test_project_success_claim_is_held_until_validation_result(
     tmp_path, db_session, monkeypatch, validation_ok,
@@ -807,8 +845,80 @@ async def test_agent_stops_after_repeated_missing_module_api_contract(tmp_path, 
     assert calls == ["batch_operations", "run_project_tests", "batch_operations", "run_project_tests"]
     assert len(validations) == 2
     assert provider.calls == 2
-    assert "os arquivos foram gravados" in final_text.casefold()
+    assert "funcoes publicas" in final_text.casefold()
+    assert "multiplicar, somar" in final_text.casefold()
     assert "passaram" not in final_text.casefold()
+
+
+@pytest.mark.asyncio
+async def test_agent_does_not_repeat_a_failed_project_write_batch(db_session, tmp_path, monkeypatch):
+    class RepeatingProjectProvider(BaseLLMProvider):
+        def __init__(self):
+            super().__init__(ProviderConfigContract(
+                id="repeated-project-local", name="Mock local", provider_type=ProviderType.LLAMA_CPP,
+                base_url="http://localhost:8080", model_id="mock-local", supports_tools=True,
+            ))
+            self.calls = 0
+            self.batch = {
+                "operations": [
+                    {"op": "create_directory", "path": "scratch/repeated/tests"},
+                    {"op": "write_file", "path": "scratch/repeated/main.py", "content": "def add(a, b): return a + b\n"},
+                    {"op": "write_file", "path": "scratch/repeated/tests/test_main.py", "content": "import unittest\nfrom main import add\nclass TestAdd(unittest.TestCase):\n def test_add(self): self.assertEqual(add(2, 3), 5)\n"},
+                ],
+            }
+
+        async def healthcheck(self):
+            return ProviderStatus.ONLINE, {}
+
+        async def list_models(self):
+            return ["mock-local"]
+
+        async def chat_complete(self, messages, tools=None):
+            return {"content": "Não consegui validar os testes."}
+
+        async def chat_stream(self, messages, tools=None):
+            self.calls += 1
+            calls = [{"index": 0, "id": f"batch_{self.calls}", "function": {
+                "name": "batch_operations", "arguments": json.dumps(self.batch),
+            }}]
+            if self.calls > 1:
+                calls.append({"index": 1, "id": f"tests_{self.calls}", "function": {
+                    "name": "run_project_tests", "arguments": json.dumps({
+                        "path": "scratch/repeated", "framework": "unittest",
+                    }),
+                }})
+            yield {"tool_calls": calls}
+
+    provider = RepeatingProjectProvider()
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path / "workspace")
+    validation_calls = []
+
+    def fail_validation(args):
+        validation_calls.append(args)
+        return {"ok": False, "error": "ImportError: módulo de teste incorreto"}
+
+    registry.get("run_project_tests").handler = fail_validation
+    monkeypatch.setattr("app.core.agent.runtime.get_active_provider_config", lambda _db: provider.config)
+    monkeypatch.setattr("app.core.agent.runtime.build_provider_client", lambda _cfg: provider)
+    monkeypatch.setattr("app.engines.tools.builtin.get_session_scratch_dir", lambda _sid: tmp_path / "session_scratch")
+    runtime = AgentRuntime(tool_registry=registry, skill_registry=SkillRegistry())
+    session = SessionService().create_session(db_session, title="Não repetir lote de projeto")
+    events = [event async for event in runtime.run_stream(
+        db_session,
+        session_id=session.id,
+        user_message="Crie um projeto Python em scratch/repeated, inclua código e testes unittest e valide.",
+        provider_override=provider.config,
+    )]
+
+    names = [event["data"]["name"] for event in events if event["event"] == "agent.tool_call"]
+    final_text = "".join(
+        event["data"].get("delta", "") for event in events if event["event"] == "message.updated"
+    )
+    assert names == ["batch_operations", "run_project_tests"]
+    assert len(validation_calls) == 1
+    assert provider.calls == 2
+    assert "importerror" in final_text.casefold()
 
 
 @pytest.mark.asyncio
@@ -1004,7 +1114,7 @@ async def test_invalid_project_tool_json_does_not_claim_files_were_written(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_python_project_revalidates_after_repair_and_stops_after_three_failures(tmp_path, db_session, monkeypatch):
+async def test_python_project_stops_repeated_repairs_without_revalidation(tmp_path, db_session, monkeypatch):
     class RepeatedFailureProvider(BaseLLMProvider):
         def __init__(self):
             super().__init__(ProviderConfigContract(
@@ -1060,14 +1170,10 @@ async def test_python_project_revalidates_after_repair_and_stops_after_three_fai
     visible = "".join(
         event["data"].get("delta", "") for event in events if event["event"] == "message.updated"
     )
-    assert calls == [
-        "batch_operations", "run_project_tests",
-        "batch_operations", "run_project_tests",
-        "batch_operations", "run_project_tests",
-    ]
-    assert validation_calls == ["scratch/demo", "scratch/demo", "scratch/demo"]
-    assert provider.calls == 3
-    assert "após três tentativas" in visible.casefold()
+    assert calls == ["batch_operations", "run_project_tests", "batch_operations"]
+    assert validation_calls == ["scratch/demo"]
+    assert provider.calls <= 4
+    assert "lote de reparo" in visible.casefold()
 
 
 def test_fallback_parser_handles_nested_json_batch_and_key_value_calls(tmp_path):
@@ -1499,6 +1605,12 @@ def test_runtime_quality_guards_understand_batched_operations(tmp_path):
     assert _requested_module_functions(
         "O pacote deve expor as funções de módulo somar(a, b) e multiplicar(a, b)."
     ) == ["somar", "multiplicar"]
+    assert _requested_module_functions(
+        "Crie um módulo de calculadora (somar e subtrair) com testes unittest."
+    ) == []
+    assert _requested_module_functions("Exponha inicializar() e fechar(config) no módulo.") == [
+        "inicializar", "fechar",
+    ]
     assert _user_forbids_wildcard_imports("Não use import * no código.")
     first_command = json.dumps({"command": r"python -m unittest discover -s scratch\demo\tests"})
     second_command = json.dumps({"command": r"  PYTHON   -m unittest discover -s scratch//demo/tests  "})
@@ -1880,7 +1992,7 @@ async def test_runtime_deduplicates_equivalent_command_paths(tmp_path, db_sessio
     calls = [event for event in events if event["event"] == "agent.tool_call"]
     assert len(calls) == 1
     assert len(executions) == 1
-    assert provider.calls == 3
+    assert provider.calls == 2
 
 
 @pytest.mark.asyncio
@@ -2950,6 +3062,78 @@ def test_niche_apk_questions_trigger_research_but_respect_offline_request():
     question = "É possível modificar um APK sem o código-fonte?"
     assert AgentRuntime._needs_web_search(question)
     assert not AgentRuntime._needs_web_search(f"{question} Responda offline, sem internet.")
+
+
+def test_system_configuration_questions_are_distinguished_from_model_recommendations():
+    from app.core.agent.runtime import AgentRuntime
+
+    assert AgentRuntime._is_system_info_request("Qual a configuração do meu computador?")
+    assert AgentRuntime._is_system_info_request("Quanta RAM e VRAM tenho neste PC?")
+    assert not AgentRuntime._is_system_info_request("Qual configuração de PC você recomenda para jogos?")
+
+
+@pytest.mark.asyncio
+async def test_system_configuration_answer_uses_local_measurements_without_model_guessing(db_session, tmp_path, monkeypatch):
+    class NoGuessProvider(BaseLLMProvider):
+        def __init__(self):
+            super().__init__(ProviderConfigContract(
+                id="system-info-local", name="Mock local", provider_type=ProviderType.LLAMA_CPP,
+                base_url="http://127.0.0.1:8080", model_id="mock-local",
+            ))
+            self.stream_calls = 0
+
+        async def healthcheck(self):
+            return ProviderStatus.ONLINE, {}
+
+        async def list_models(self):
+            return ["mock-local"]
+
+        async def chat_complete(self, messages, tools=None):
+            return {"content": "Título de teste"}
+
+        async def chat_stream(self, messages, tools=None):
+            self.stream_calls += 1
+            yield {"content": "Windows 10, i5, 8 núcleos e 4 GB de RAM.", "tool_calls": []}
+
+    provider = NoGuessProvider()
+    monkeypatch.setattr("app.core.agent.runtime.build_provider_client", lambda _cfg: provider)
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path)
+    measurements = {
+        "ok": True,
+        "os": "Microsoft Windows 10 Pro (build 10.0.19045)",
+        "cpu_name": "Intel Xeon E5-2682 v4",
+        "cpu_cores": 16,
+        "cpu_threads": 32,
+        "ram_total_gb": 7.91,
+        "ram_free_gb": 1.9,
+        "gpu_name": "AMD Radeon RX 580 2048SP",
+        "vram_total_mb": 8192,
+        "vram_free_mb": 7367,
+        "disk_total_gb": 222.98,
+        "disk_free_gb": 141.09,
+    }
+    registry.get("get_system_info").handler = lambda _args: measurements
+    runtime = AgentRuntime(tool_registry=registry, skill_registry=SkillRegistry())
+    session = SessionService().create_session(db_session, title="Novo chat")
+    events = [event async for event in runtime.run_stream(
+        db_session,
+        session_id=session.id,
+        user_message="Qual a configuração do meu computador?",
+        provider_override=provider.config,
+    )]
+
+    calls = [event["data"]["name"] for event in events if event["event"] == "agent.tool_call"]
+    answer = "".join(
+        event["data"].get("delta", "") for event in events if event["event"] == "message.updated"
+    )
+    assert calls == ["get_system_info"]
+    assert "Intel Xeon E5-2682 v4" in answer
+    assert "32 threads lógicas" in answer
+    assert "7.91 GB instalada" in answer
+    assert "8.0 GB" in answer
+    assert "4 GB de RAM" not in answer
+    assert provider.stream_calls == 0
 
 
 @pytest.mark.asyncio

@@ -112,10 +112,8 @@ const PT_TITLE_LOWERCASE_WORDS = new Set([
   "e", "em", "no", "na", "nos", "nas", "por", "com", "para", "ao", "aos",
 ]);
 
-function readableMusicFilename(name: string): string {
-  const withoutExtension = name.replace(/\.[^.]+$/, "");
-  const withoutVideoId = withoutExtension.replace(/\s*\[[A-Za-z0-9_-]{6,20}\]$/, "");
-  const readable = withoutVideoId.replace(/_/g, " ").replace(/\s+/g, " ").trim().normalize("NFC");
+function readableMusicTitle(value: string): string {
+  const readable = value.replace(/_/g, " ").replace(/\s+/g, " ").trim().normalize("NFC");
   const letters = readable.match(/\p{L}/gu)?.join("") ?? "";
   if (!letters || letters !== letters.toLocaleUpperCase("pt-BR")) return readable;
 
@@ -127,6 +125,7 @@ function readableMusicFilename(name: string): string {
       if (!part.trim()) return part;
       const isFirst = wordIndex++ === 0;
       if (!isFirst && PT_TITLE_LOWERCASE_WORDS.has(part)) return part;
+      if (/^[A-Z]{2,3}$/.test(part)) return part;
       return part.replace(/^\p{L}/u, (letter) => letter.toLocaleUpperCase("pt-BR"));
     })
     .join("")
@@ -134,9 +133,18 @@ function readableMusicFilename(name: string): string {
     .replace(/\bFt\./g, "ft.");
 }
 
+function readableMusicFilename(name: string): string {
+  const withoutExtension = name.replace(/\.[^.]+$/, "");
+  const withoutVideoId = withoutExtension.replace(/\s*\[[A-Za-z0-9_-]{6,20}\]$/, "");
+  return readableMusicTitle(withoutVideoId);
+}
+
 function displayTitle(item: GalleryItem): string {
   if (item.title && item.title.trim()) {
-    return item.title.trim();
+    const title = item.title.trim();
+    return item.category === "music" && item.source === "library"
+      ? readableMusicTitle(title)
+      : title;
   }
   const withoutExt = item.name.replace(/\.[^.]+$/, "");
   if (item.category === "music" && item.source === "library") {
@@ -531,7 +539,7 @@ export function GalleryPage({ onBack }: GalleryPageProps) {
                   {/* CORPO DO CARD + PLAYER INTEGRADO */}
                   <div className="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
                     <div>
-                      <h3 className="line-clamp-1 text-sm font-semibold text-zinc-100" title={title}>
+                      <h3 className="min-h-10 line-clamp-2 text-sm font-semibold leading-5 text-zinc-100" title={title}>
                         {title}
                       </h3>
                       <p className="mt-0.5 text-[11px] text-zinc-400">

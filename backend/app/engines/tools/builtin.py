@@ -14,7 +14,9 @@ import json
 import math
 import os
 import operator
+import platform
 import re
+import shutil
 import subprocess
 import sys
 import unicodedata
@@ -41,6 +43,84 @@ USER_AGENT = (
 active_session_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "active_session_id", default=None
 )
+
+
+def _repair_missing_test_module(project_root: Path, output: str) -> dict[str, str] | None:
+    """Fix a test's nonexistent module import only when one source module is unambiguous."""
+    missing = re.search(r"No module named ['\"]([^'\"]+)['\"]", output)
+    traceback_match = re.search(
+        r"File ['\"](?P<path>[^'\"]*[\\/](?:tests[\\/])[^'\"]+\.py)['\"], line \d+",
+        output,
+    )
+    if not missing or not traceback_match:
+        return None
+
+    root = project_root.resolve()
+    raw_test = Path(traceback_match.group("path"))
+    test_file = (root / raw_test).resolve() if not raw_test.is_absolute() else raw_test.resolve()
+    if not test_file.is_relative_to(root) or not test_file.is_file():
+        return None
+    try:
+        test_content = test_file.read_text(encoding="utf-8-sig")
+        test_tree = ast.parse(test_content, filename=str(test_file))
+    except (OSError, UnicodeError, SyntaxError):
+        return None
+
+    old_module = missing.group(1)
+    imports = [
+        node for node in test_tree.body
+        if isinstance(node, ast.ImportFrom) and node.module == old_module and node.names
+    ]
+    if len(imports) != 1:
+        return None
+    import_node = imports[0]
+    imported_names = {alias.name for alias in import_node.names if alias.name != "*"}
+    if not imported_names or len(imported_names) != len(import_node.names):
+        return None
+
+    ignored_dirs = {".git", ".venv", "venv", "__pycache__", "tests", "site-packages", "node_modules"}
+    source_matches: list[str] = []
+    for source_file in root.rglob("*.py"):
+        relative = source_file.relative_to(root)
+        if any(part.casefold() in ignored_dirs for part in relative.parts[:-1]):
+            continue
+        try:
+            source_tree = ast.parse(source_file.read_text(encoding="utf-8-sig"), filename=str(source_file))
+        except (OSError, UnicodeError, SyntaxError):
+            continue
+        defined: set[str] = set()
+        for node in source_tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                defined.add(node.name)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                defined.update(target.id for target in targets if isinstance(target, ast.Name))
+        if not imported_names.issubset(defined):
+            continue
+        parts = list(relative.with_suffix("").parts)
+        if parts and parts[0] == "src":
+            parts = parts[1:]
+        if parts and parts[-1] == "__init__":
+            parts.pop()
+        if parts and all(part.isidentifier() for part in parts):
+            source_matches.append(".".join(parts))
+            if len(source_matches) > 1:
+                return None
+    if len(source_matches) != 1:
+        return None
+
+    new_module = source_matches[0]
+    names = ", ".join(
+        alias.name + (f" as {alias.asname}" if alias.asname else "")
+        for alias in import_node.names
+    )
+    lines = test_content.splitlines(keepends=True)
+    indentation = re.match(r"\s*", lines[import_node.lineno - 1]).group(0)
+    replacement = f"{indentation}from {new_module} import {names}\n"
+    lines[import_node.lineno - 1:import_node.end_lineno] = [replacement]
+    test_file.write_text("".join(lines), encoding="utf-8")
+    change = f"from {new_module} import {names} (módulo de teste inexistente)"
+    return {"file": test_file.relative_to(root).as_posix(), "change": change}
 
 
 def _repair_missing_test_import(project_root: Path, output: str) -> dict[str, str] | None:
@@ -665,6 +745,56 @@ def register_builtin_tools(
             "stderr": _trim_cmd_output(stderr_s),
         }
 
+    def get_system_info(_args: dict[str, Any]) -> dict[str, Any]:
+        """Return facts measured locally for the current Windows computer."""
+        from app.providers.hardware import detect_hardware
+
+        detected = detect_hardware()
+        details: dict[str, Any] = {
+            "os": f"{platform.system()} {platform.release()} (build {platform.version()})",
+            "cpu_name": platform.processor() or None,
+            "cpu_cores": None,
+            "cpu_threads": detected.get("cpu_threads"),
+            "ram_total_gb": detected.get("total_ram_gb"),
+            "ram_free_gb": detected.get("free_ram_gb"),
+            "gpu_name": detected.get("gpu_name"),
+            "vram_total_mb": detected.get("vram_total_mb"),
+            "vram_free_mb": detected.get("vram_free_mb"),
+            "disk_total_gb": None,
+            "disk_free_gb": None,
+        }
+
+        if os.name == "nt":
+            probe = (
+                "$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1; "
+                "$osInfo = Get-CimInstance Win32_OperatingSystem; "
+                "[pscustomobject]@{ CpuName=$cpu.Name; CpuCores=$cpu.NumberOfCores; "
+                "OsCaption=$osInfo.Caption; OsVersion=$osInfo.Version } | ConvertTo-Json -Compress"
+            )
+            try:
+                result = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", probe],
+                    capture_output=True, text=True, timeout=10,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if result.returncode == 0 and result.stdout.strip():
+                    wmi = json.loads(result.stdout)
+                    details["cpu_name"] = wmi.get("CpuName") or details["cpu_name"]
+                    details["cpu_cores"] = wmi.get("CpuCores")
+                    if wmi.get("OsCaption"):
+                        details["os"] = f"{wmi['OsCaption']} (build {wmi.get('OsVersion') or platform.version()})"
+            except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+                pass
+
+        try:
+            disk = shutil.disk_usage(Path.home().anchor or Path.home())
+            details["disk_total_gb"] = round(disk.total / (1024 ** 3), 2)
+            details["disk_free_gb"] = round(disk.free / (1024 ** 3), 2)
+        except OSError:
+            pass
+
+        return {"ok": True, **details, "measured_at": datetime.now().astimezone().isoformat()}
+
     def web_search(args: dict[str, Any]) -> dict[str, Any]:
         query = args["query"].strip()
         max_results = max(1, min(int(args.get("max_results", 5)), 10))
@@ -917,9 +1047,10 @@ def register_builtin_tools(
         for _ in range(3):
             if result["ok"] or not args.get("repair_missing_imports", False):
                 break
-            repair = _repair_missing_test_import(
-                project_root, "\n".join((result["stdout"], result["stderr"])),
-            )
+            test_output = "\n".join((result["stdout"], result["stderr"]))
+            repair = _repair_missing_test_module(project_root, test_output)
+            if not repair:
+                repair = _repair_missing_test_import(project_root, test_output)
             if not repair:
                 break
             auto_repairs.append(repair)
@@ -1537,6 +1668,7 @@ def register_builtin_tools(
         ("batch_operations", "Agrupa até 30 operações de pesquisa e arquivos numa chamada: search_files, semantic_search, read_file, list_directory, create_directory, write_file e edit_file. Use para várias buscas, criação de diretórios/arquivos ou edições. Executa na ordem informada e reporta o resultado de cada item.", "filesystem", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"operations": {"type": "array", "minItems": 1, "maxItems": 30, "items": {"type": "object", "properties": {"op": {"type": "string", "enum": ["search_files", "semantic_search", "read_file", "list_directory", "create_directory", "write_file", "edit_file"]}, "path": {"type": "string"}, "pattern": {"type": "string"}, "query": {"type": "string"}, "limit": {"type": "integer"}, "content": {"type": "string"}, "target": {"type": "string"}, "replacement": {"type": "string"}}, "required": ["op"]}}}, "required": ["operations"]}, batch_operations),
         ("execute_python", "Executa um script Python na pasta de trabalho atual.", "execution", ToolRiskLevel.HIGH, {"type": "object", "properties": {"code": {"type": "string"}, "timeout": {"type": "integer"}}, "required": ["code"]}, execute_python),
         ("execute_powershell", "Executa um comando PowerShell no Windows.", "execution", ToolRiskLevel.HIGH, {"type": "object", "properties": {"command": {"type": "string"}, "timeout": {"type": "integer"}}, "required": ["command"]}, execute_powershell),
+        ("get_system_info", "Consulta somente leitura a configuração real do PC: Windows/build, modelo e núcleos/threads da CPU, RAM total/livre, GPU/VRAM total/livre e disco do sistema. Use para perguntas sobre o computador atual; não estime nem invente valores.", "system", ToolRiskLevel.LOW, {"type": "object", "properties": {}}, get_system_info),
         ("web_search", "Pesquisa na web via DuckDuckGo e retorna títulos, URLs e trechos.", "web", ToolRiskLevel.LOW, {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer"}}, "required": ["query"]}, web_search),
         ("web_fetch", "Baixa uma página web e extrai o texto legível (suporta start_line e end_line para ler por blocos de linhas).", "web", ToolRiskLevel.LOW, {"type": "object", "properties": {"url": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "max_chars": {"type": "integer"}}, "required": ["url"]}, web_fetch),
         ("get_datetime", "Retorna data e hora atuais do sistema.", "utility", ToolRiskLevel.LOW, {"type": "object", "properties": {}}, get_datetime),

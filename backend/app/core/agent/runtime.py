@@ -417,8 +417,15 @@ def _requested_module_functions(message: str) -> list[str]:
         "de", "do", "da", "com", "para", "que", "e", "print", "open", "len",
         "str", "int", "float", "list", "dict", "set", "tuple", "range",
     }
-    names = re.findall(r"\b([a-z_]\w*)\s*\(", raw_message, flags=re.IGNORECASE)
-    return list(dict.fromkeys(name for name in names if name.casefold() not in ignored))
+    # Only treat parenthesized identifiers as signatures when the contents look
+    # like a parameter list. Natural-language asides such as "calculadora
+    # (somar e subtrair)" must not become a required public API named calculadora.
+    signatures = re.findall(
+        r"\b([a-z_]\w*)\s*\(\s*(?:[a-z_]\w*(?:\s*,\s*[a-z_]\w*)*)?\s*\)",
+        raw_message,
+        flags=re.IGNORECASE,
+    )
+    return list(dict.fromkeys(name for name in signatures if name.casefold() not in ignored))
 
 
 def _user_forbids_wildcard_imports(message: str) -> bool:
@@ -1487,6 +1494,63 @@ class AgentRuntime:
         ))
 
     @staticmethod
+    def _is_system_info_request(user_message: str) -> bool:
+        """Recognize requests for facts about the computer running NexusAI."""
+        text = normalize(user_message)
+        return bool(
+            re.search(
+                r"\b(?:configuracao|especificacoes|hardware)\b.{0,55}\b(?:(?:do|da|de|no|na)\s+)?"
+                r"(?:meu|minha|atual|deste|desse)\s+"
+                r"(?:computador|pc|sistema|hardware)\b|"
+                r"\b(?:meu|minha)\s+(?:computador|pc|hardware|processador|cpu|gpu|placa de video|ram)\b|"
+                r"\b(?:quanto|quanta|qual|quais)\b.{0,35}\b(?:ram|memoria|vram|gpu|placa de video|"
+                r"processador|cpu)\b.{0,30}\b(?:tenho|meu|minha|computador|pc|sistema)\b",
+                text,
+            )
+        )
+
+    @staticmethod
+    def _format_system_info_reply(output: Any, error: str | None = None) -> str:
+        if not isinstance(output, dict) or output.get("ok") is False:
+            detail = str((output or {}).get("error") if isinstance(output, dict) else error or "")
+            return "Não consegui consultar a configuração local do computador." + (
+                f" Detalhe: {detail[:240]}" if detail else ""
+            )
+
+        lines = ["Configuração detectada neste computador:"]
+        if output.get("os"):
+            lines.append(f"- Sistema: {output['os']}")
+        if output.get("cpu_name"):
+            cpu = str(output["cpu_name"]).strip()
+            cores = output.get("cpu_cores")
+            threads = output.get("cpu_threads")
+            topology = []
+            if cores:
+                topology.append(f"{cores} núcleos físicos")
+            if threads:
+                topology.append(f"{threads} threads lógicas")
+            lines.append(f"- Processador: {cpu}" + (f" ({', '.join(topology)})" if topology else ""))
+        if output.get("ram_total_gb") is not None:
+            line = f"- RAM do sistema: {output['ram_total_gb']} GB instalada"
+            if output.get("ram_free_gb") is not None:
+                line += f"; {output['ram_free_gb']} GB disponíveis agora"
+            lines.append(line)
+        if output.get("gpu_name"):
+            lines.append(f"- GPU: {output['gpu_name']}")
+        if output.get("vram_total_mb") is not None:
+            line = f"- VRAM: {round(float(output['vram_total_mb']) / 1024, 2)} GB"
+            if output.get("vram_free_mb") is not None:
+                line += f"; {round(float(output['vram_free_mb']) / 1024, 2)} GB livres agora"
+            lines.append(line)
+        if output.get("disk_total_gb") is not None:
+            line = f"- Disco do sistema: {output['disk_total_gb']} GB"
+            if output.get("disk_free_gb") is not None:
+                line += f"; {output['disk_free_gb']} GB livres"
+            lines.append(line)
+        lines.append("RAM e VRAM disponíveis são valores instantâneos e variam conforme os programas em execução.")
+        return "\n".join(lines)
+
+    @staticmethod
     def _extract_http_urls(message: str, *, limit: int = 3) -> list[str]:
         """Extrai links explícitos da mensagem para leitura direta, sem busca por termos."""
         candidates = re.findall(r"(?i)(?:https?://|www\.)[^\s<>\"'`]+", message or "")
@@ -1918,6 +1982,9 @@ class AgentRuntime:
         )
         has_images = any((a.get("kind") == "image") for a in (attachments or []))
         intent = re.sub(r"\bplacas? de video\b", "gpu", normalize(user_message))
+        system_info_required = self._is_system_info_request(user_message) and (
+            enabled_tools is None or "get_system_info" in enabled_tools
+        )
         forbids_command_execution = _user_forbids_command_execution(intent)
         forbids_powershell_execution = _user_forbids_powershell_execution(intent)
         forbids_file_changes = _user_forbids_file_changes(intent)
@@ -2113,7 +2180,7 @@ class AgentRuntime:
             read_tools = {
                 "search_tools", "search_skills", "search_memories", "read_file", "list_directory",
                 "search_files", "semantic_search", "web_search", "web_fetch", "get_datetime",
-                "calculate", "list_skills", "analyze_csv",
+                "calculate", "list_skills", "analyze_csv", "get_system_info",
             }
 
             base_list = effective_tools if effective_tools is not None else all_enabled
@@ -2248,6 +2315,8 @@ class AgentRuntime:
             discovered_tools.update(enabled_tools)
         if data_csv_analysis_required:
             discovered_tools.add("analyze_csv")
+        if system_info_required:
+            discovered_tools.add("get_system_info")
         if required_calculation and (enabled_tools is None or "calculate" in enabled_tools):
             discovered_tools.add("calculate")
         if narration:
@@ -2282,6 +2351,7 @@ class AgentRuntime:
         nudged_fake_json = False
         nudged_invalid_project_tool_json = False
         project_validation_failures = 0
+        project_repair_batch_used = False
         repeated_contract_failures: dict[tuple[str, ...], int] = {}
         file_mutation_retry_count = 0
         transient_nudges: list[dict[str, Any]] = []
@@ -2299,6 +2369,7 @@ class AgentRuntime:
         exact_calculation_result: int | float | None = None
         forced_project_final_text: str | None = None
         forced_csv_analysis_reply: str | None = None
+        forced_system_info_reply: str | None = None
         for iteration in range(max_iters):
             if iteration == max_iters - 1 or tool_calls_count >= max_tools:
                 force_final_answer = True
@@ -2484,6 +2555,9 @@ class AgentRuntime:
             try:
                 async def _stream_once():
                     nonlocal use_native_tools
+                    if forced_system_info_reply is not None:
+                        yield {"content": forced_system_info_reply}
+                        return
                     if forced_project_final_text is not None:
                         yield {"content": forced_project_final_text}
                         return
@@ -2492,6 +2566,14 @@ class AgentRuntime:
                         return
                     if media_reply is not None:
                         yield {"content": media_reply}
+                        return
+                    if iteration == 0 and system_info_required:
+                        yield {"tool_calls": [{
+                            "index": 0,
+                            "type": "function",
+                            "id": f"system_info_{request_msg.id}",
+                            "function": {"name": "get_system_info", "arguments": "{}"},
+                        }]}
                         return
                     if iteration == 0 and media_tool and not force_final_answer:
                         yield {"tool_calls": [{"index": 0, "type": "function", "id": f"media_{request_msg.id}",
@@ -3140,26 +3222,58 @@ class AgentRuntime:
                 )
                 continue
 
-            if tool_calls and all(
-                _runtime_call_signature(
-                    tc["function"]["name"],
-                    tc["function"]["arguments"],
-                    requested_target,
-                    repair_project_imports=is_python_project_request,
-                ) in executed_call_sigs
-                or (
-                    tc["function"]["arguments"] in ("{}", "")
-                    and any(n == tc["function"]["name"] for n, _ in executed_call_sigs)
-                )
-                for tc in tool_calls
-            ):
-                force_final_answer = True
-                if not nudged_repeat_tool:
-                    nudged_repeat_tool = True
-                    transient_nudges.append({"role": "user", "content": load_prompt("nudge_repeat_tool")})
-                    continue
-                tool_calls = []
-                full_text = forced_project_final_text or "A ferramenta ja foi executada; vou concluir com o resultado registrado."
+            if tool_calls:
+                repeated_calls = []
+                new_calls = []
+                for call in tool_calls:
+                    name = call["function"]["name"]
+                    arguments = call["function"].get("arguments", "{}")
+                    signature = _runtime_call_signature(
+                        name,
+                        arguments,
+                        requested_target,
+                        repair_project_imports=is_python_project_request,
+                    )
+                    already_executed = signature in executed_call_sigs or (
+                        arguments in ("{}", "")
+                        and any(previous_name == name for previous_name, _ in executed_call_sigs)
+                    )
+                    (repeated_calls if already_executed else new_calls).append(call)
+
+                if repeated_calls:
+                    repeated_file_changes = any(
+                        _tool_call_mutates_files(
+                            call["function"]["name"], call["function"].get("arguments", "{}")
+                        )
+                        for call in repeated_calls
+                    )
+                    new_file_changes = any(
+                        _tool_call_mutates_files(
+                            call["function"]["name"], call["function"].get("arguments", "{}")
+                        )
+                        for call in new_calls
+                    )
+                    if is_project_request and repeated_file_changes and not new_file_changes:
+                        # Don't repeat a failed write batch just because a run_project_tests
+                        # call in the same response has normalized arguments. The project
+                        # failure response below reports the actual last validation result.
+                        tool_calls = []
+                        force_final_answer = True
+                        full_text = ""
+                    else:
+                        tool_calls = new_calls
+                        if not tool_calls:
+                            force_final_answer = True
+                            if not nudged_repeat_tool:
+                                nudged_repeat_tool = True
+                                transient_nudges.append({
+                                    "role": "user",
+                                    "content": load_prompt("nudge_repeat_tool"),
+                                })
+                                continue
+                            full_text = forced_project_final_text or (
+                                "A ferramenta ja foi executada; vou concluir com o resultado registrado."
+                            )
 
             if not tool_calls and full_text:
                 if hold_project_response:
@@ -3196,7 +3310,9 @@ class AgentRuntime:
                         or (failed_validation or {}).get("error")
                         or "Nenhuma validação bem-sucedida foi registrada."
                     )[:400]
-                    if project_validation_failures >= 3 and project_files_written:
+                    if forced_project_final_text:
+                        full_text = forced_project_final_text
+                    elif project_validation_failures >= 3 and project_files_written:
                         full_text = (
                             "Os arquivos foram gravados, mas a validação falhou após três tentativas. "
                             f"Último erro: {detail}"
@@ -3361,6 +3477,12 @@ class AgentRuntime:
                 file_change_denied = forbids_file_changes and _tool_call_mutates_files(
                     t_name, raw_tool_arguments
                 )
+                repeated_unvalidated_repair = bool(
+                    is_project_request
+                    and project_validation_failures > 0
+                    and project_repair_batch_used
+                    and t_name == "batch_operations"
+                )
                 install_denied = bool(
                     re.search(r"\b(?:nao|nunca)\s+(?:instale|instalar)\b", intent)
                     and _tool_call_requests_install(t_name, raw_tool_arguments)
@@ -3381,6 +3503,7 @@ class AgentRuntime:
                     or (forbids_command_execution and execution_tool)
                     or (forbids_powershell_execution and t_name == "execute_powershell")
                     or file_change_denied
+                    or repeated_unvalidated_repair
                     or install_denied
                     or dependency_install_denied
                     or validation_blocked_by_file_errors
@@ -3388,7 +3511,18 @@ class AgentRuntime:
                 if denied or tool_calls_count >= max_tools:
                     err_res = {"ok": False, "error": "Limite máximo de chamadas de ferramenta atingido."}
                     if denied:
-                        if validation_blocked_by_file_errors:
+                        if repeated_unvalidated_repair:
+                            err_res["error"] = (
+                                "Novo lote de alteraÃ§Ãµes bloqueado: valide o projeto apÃ³s o Ãºltimo reparo "
+                                "antes de editar novamente."
+                            )
+                            force_final_answer = True
+                            forced_project_final_text = (
+                                "A validaÃ§Ã£o do projeto falhou. Permiti um lote de reparo, mas ele nÃ£o foi "
+                                "validado; interrompi novas alteraÃ§Ãµes para evitar uma sequÃªncia de escritas "
+                                "sem verificaÃ§Ã£o. Execute os testes novamente para confirmar o estado atual."
+                            )
+                        elif validation_blocked_by_file_errors:
                             file_mutation_retry_count += 1
                             details = "; ".join(
                                 f"{path}: {error}" for path, error in list(unresolved_file_errors.items())[:6]
@@ -3584,6 +3718,14 @@ class AgentRuntime:
                         tool_output_sink_var.reset(sink_token)
                 else:
                     exec_res = await self.tool_executor.execute(t_name, t_args)
+                if t_name == "batch_operations" and is_project_request and project_validation_failures > 0:
+                    project_repair_batch_used = True
+                if t_name == "get_system_info":
+                    forced_system_info_reply = self._format_system_info_reply(
+                        exec_res.output if exec_res.ok else None,
+                        exec_res.error,
+                    )
+                    force_final_answer = True
                 if (
                     t_name == "run_project_tests"
                     and exec_res.ok
@@ -3628,6 +3770,7 @@ class AgentRuntime:
                     and not exec_res.ok
                 ):
                     project_validation_failures += 1
+                    project_repair_batch_used = False
                     validation_output = exec_res.output or exec_res.error
                     missing_api = tuple(sorted({
                         name for name in (validation_output.get("missing_module_functions", [])

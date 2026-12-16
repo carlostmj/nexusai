@@ -27,6 +27,7 @@ triggers:
   - "pesquise no computador"
   - "busque no disco"
 required_tools:
+  - get_system_info
   - search_files
   - create_directory
   - write_file
