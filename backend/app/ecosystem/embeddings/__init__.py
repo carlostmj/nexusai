@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import math
 import subprocess
 import time
@@ -17,6 +18,7 @@ class LocalEmbeddingsEngine:
         self.port = port
         self._proc: subprocess.Popen | None = None
         self._model_path: Path | None = None
+        atexit.register(self.stop)
 
     def find_server_binary(self) -> Path | None:
         for cand in (

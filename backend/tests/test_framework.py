@@ -2519,6 +2519,49 @@ async def test_explicit_existing_project_validation_offers_test_runner_without_s
     assert "1 teste passou" in visible
 
 
+@pytest.mark.asyncio
+async def test_read_only_mode_keeps_semantic_search_available(tmp_path, db_session, monkeypatch):
+    class LocalSearchProvider(BaseLLMProvider):
+        def __init__(self):
+            super().__init__(ProviderConfigContract(
+                id="readonly-search-local", name="Local search", provider_type=ProviderType.LLAMA_CPP,
+                base_url="http://127.0.0.1:8080", model_id="mock-local",
+            ))
+            self.tool_names = []
+
+        async def healthcheck(self):
+            return ProviderStatus.ONLINE, {}
+
+        async def list_models(self):
+            return ["mock-local"]
+
+        async def chat_complete(self, messages, tools=None):
+            return {"content": "Busca disponível."}
+
+        async def chat_stream(self, messages, tools=None):
+            self.tool_names = [item["function"]["name"] for item in (tools or [])]
+            yield {"content": "Busca disponível.", "tool_calls": []}
+
+    provider = LocalSearchProvider()
+    monkeypatch.setattr("app.core.agent.runtime.build_provider_client", lambda _cfg: provider)
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path)
+    runtime = AgentRuntime(tool_registry=registry, skill_registry=SkillRegistry())
+    session = SessionService().create_session(db_session, title="Busca semântica somente leitura")
+
+    events = [event async for event in runtime.run_stream(
+        db_session,
+        session_id=session.id,
+        user_message="Use semantic_search para localizar prazo fiscal no workspace.",
+        provider_override=provider.config,
+        use_context=False,
+        permission_mode="read_only",
+    )]
+
+    assert "semantic_search" in provider.tool_names
+    assert any(event["event"] == "agent.completed" for event in events)
+
+
 def test_web_disabled_recognizes_direct_no_internet_requests():
     from app.core.agent.runtime import AgentRuntime
 

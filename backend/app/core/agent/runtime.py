@@ -1873,8 +1873,8 @@ class AgentRuntime:
             all_enabled = [t.name for t in self.tool_registry.list_definitions(only_enabled=True)]
             read_tools = {
                 "search_tools", "search_skills", "search_memories", "read_file", "list_directory",
-                "search_files", "web_search", "web_fetch", "get_datetime", "calculate", "list_skills",
-                "analyze_csv",
+                "search_files", "semantic_search", "web_search", "web_fetch", "get_datetime",
+                "calculate", "list_skills", "analyze_csv",
             }
 
             base_list = effective_tools if effective_tools is not None else all_enabled

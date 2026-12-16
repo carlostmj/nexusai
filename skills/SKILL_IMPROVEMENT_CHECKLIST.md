@@ -60,7 +60,8 @@ Inventory: 25 skills under skills/<id>/skill.yaml and instructions.md. Official 
 - [x] Instructions improved with execution, edge cases and validation criteria.
 - [x] Primary references recorded in `embeddings_rag/references/official_docs.md`.
 - [x] Positive skill-selection smoke prompt passes.
-- [ ] Domain-specific end-to-end workflow not independently tested.
+- [x] Local Nomic embedding model produced 768-dimensional vectors and ranked a semantically relevant passage above a lexical decoy; local Qwen selected `semantic_search` through CLI and returned the retrieved fact.
+- [x] `semantic_search` remains available in read-only mode; an isolated local smoke test confirmed the owned embeddings llama-server stops and releases its port when the parent process exits.
 
 ## file_formats
 
@@ -232,8 +233,9 @@ Inventory: 25 skills under skills/<id>/skill.yaml and instructions.md. Official 
 - [x] Local image-to-3D depth relief validated with Depth Anything V2 Small; OBJ has 5,292 vertices, 5,146 faces, and all face indices are in range. This is a relief surface, not a complete object reconstruction.
 - [x] `run_project_tests` now checks explicitly requested top-level Python functions and rejects wildcard imports when the user prohibited them; regression covers failure and corrected pass.
 - [x] Local Qwen CLI created a Python calculator with one batched filesystem call and `run_project_tests`; `unittest` passed 2/2. The interactive run exposed a path-normalization bug that redirected production files into `tests/`; the normalizer now changes test-shaped paths only, with a mixed production/test/README regression.
-- [x] Repeated missing-module API failures now receive targeted repair guidance and stop after the same contract fails twice, avoiding a third write/test cycle. `run_project_tests` accepts UTF-8 BOM source files (`utf-8-sig`); full backend suite passed 141/141 after the current fixes.
+- [x] Repeated missing-module API failures now receive targeted repair guidance and stop after the same contract fails twice, avoiding a third write/test cycle. `run_project_tests` accepts UTF-8 BOM source files (`utf-8-sig`); full backend suite passed 143/143 after the current fixes.
 - [x] Data-analysis workflow regression: local Qwen initially returned incorrect totals from a CSV despite reading it. Added deterministic `analyze_csv` and required backend pre-analysis for quantitative CSV tasks, including `--no-context`; verified CLI and Web locally, including no unverified draft streamed before the tool result and a truthful error when analysis fails.
 - [ ] Local Qwen project generation still takes about 67 seconds for a small project and emits redundant JSON blocks before the backend consolidates them. More speed and complex-project evidence is needed.
 - [ ] Real YouTube media download and MP3 extraction remain unverified; no third-party audio/video was downloaded during this validation.
+- [ ] Semantic search rescans files and embeds candidates on each request; a persistent vector index and its invalidation/update behavior remain unimplemented.
 - [ ] Domain-specific interactive workflows for the other skills remain outstanding; a selector smoke test is not end-to-end evidence.
