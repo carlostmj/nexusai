@@ -125,7 +125,9 @@ def _download(url: str, mode: str) -> dict:
         "quiet": True,
         "no_warnings": True,
         "nocolor": True,
-        "restrictfilenames": True,
+        # Keep Unicode and spaces in the saved name; windowsfilenames still
+        # removes characters that Windows does not allow in a path.
+        "restrictfilenames": False,
         "windowsfilenames": True,
         "ffmpeg_location": str(ffmpeg),
         "progress_hooks": [progress_hook],

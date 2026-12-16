@@ -123,6 +123,40 @@ def test_nexus_tube_tool_rejects_invalid_link_without_network(tmp_path):
     assert "YouTube" in result["error"]
 
 
+def test_nexus_tube_preserves_human_readable_unicode_filenames(tmp_path, monkeypatch):
+    music_dir = tmp_path / "music"
+    music_dir.mkdir()
+    ffmpeg = tmp_path / "ffmpeg.exe"
+    ffmpeg.write_bytes(b"fake ffmpeg")
+    monkeypatch.setattr(nexus_tube, "NEXUS_HOME", tmp_path)
+    monkeypatch.setattr(nexus_tube, "_ffmpeg_path", lambda: ffmpeg)
+    captured = {}
+
+    class FakeYoutubeDL:
+        def __init__(self, options):
+            captured["options"] = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def extract_info(self, url, download=False):
+            assert url == "https://youtu.be/pretty123456"
+            assert download is True
+            (music_dir / "Beyoncé - Halo [pretty123456].mp3").write_bytes(b"audio")
+            return {"id": "pretty123456", "title": "Beyoncé - Halo"}
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=FakeYoutubeDL))
+    result = nexus_tube._download("https://youtu.be/pretty123456", "audio")
+
+    assert result["ok"] is True
+    assert result["filename"] == "Beyoncé - Halo [pretty123456].mp3"
+    assert captured["options"]["restrictfilenames"] is False
+    assert captured["options"]["windowsfilenames"] is True
+
+
 def test_nexus_tube_search_skips_duplicates_and_continues_after_unavailable_item(tmp_path, monkeypatch):
     music_dir = tmp_path / "music"
     music_dir.mkdir()

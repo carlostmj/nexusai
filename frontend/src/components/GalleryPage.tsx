@@ -107,11 +107,41 @@ function formatDate(iso: string): string {
   }
 }
 
+const PT_TITLE_LOWERCASE_WORDS = new Set([
+  "a", "as", "o", "os", "um", "uma", "uns", "umas", "de", "do", "da", "dos", "das",
+  "e", "em", "no", "na", "nos", "nas", "por", "com", "para", "ao", "aos",
+]);
+
+function readableMusicFilename(name: string): string {
+  const withoutExtension = name.replace(/\.[^.]+$/, "");
+  const withoutVideoId = withoutExtension.replace(/\s*\[[A-Za-z0-9_-]{6,20}\]$/, "");
+  const readable = withoutVideoId.replace(/_/g, " ").replace(/\s+/g, " ").trim().normalize("NFC");
+  const letters = readable.match(/\p{L}/gu)?.join("") ?? "";
+  if (!letters || letters !== letters.toLocaleUpperCase("pt-BR")) return readable;
+
+  let wordIndex = 0;
+  return readable
+    .toLocaleLowerCase("pt-BR")
+    .split(/(\s+)/)
+    .map((part) => {
+      if (!part.trim()) return part;
+      const isFirst = wordIndex++ === 0;
+      if (!isFirst && PT_TITLE_LOWERCASE_WORDS.has(part)) return part;
+      return part.replace(/^\p{L}/u, (letter) => letter.toLocaleUpperCase("pt-BR"));
+    })
+    .join("")
+    .replace(/\bEp\b/g, "EP")
+    .replace(/\bFt\./g, "ft.");
+}
+
 function displayTitle(item: GalleryItem): string {
   if (item.title && item.title.trim()) {
     return item.title.trim();
   }
   const withoutExt = item.name.replace(/\.[^.]+$/, "");
+  if (item.category === "music" && item.source === "library") {
+    return readableMusicFilename(item.name);
+  }
   if (item.category === "audio" && /^art_[a-f0-9]+$/i.test(withoutExt)) {
     const shortId = withoutExt.slice(4, 10).toUpperCase();
     return `Áudio gerado · #${shortId}`;
@@ -501,7 +531,7 @@ export function GalleryPage({ onBack }: GalleryPageProps) {
                   {/* CORPO DO CARD + PLAYER INTEGRADO */}
                   <div className="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
                     <div>
-                      <h3 className="line-clamp-1 text-sm font-semibold text-zinc-100" title={item.name}>
+                      <h3 className="line-clamp-1 text-sm font-semibold text-zinc-100" title={title}>
                         {title}
                       </h3>
                       <p className="mt-0.5 text-[11px] text-zinc-400">
@@ -553,6 +583,10 @@ export function GalleryPage({ onBack }: GalleryPageProps) {
                           <Eye className="h-3 w-3" />
                           <span>Ampliar</span>
                         </button>
+                      ) : item.category === "music" || item.category === "audio" ? (
+                        <span className="text-[10px] text-zinc-500" title={item.name}>
+                          {ext.toUpperCase()}
+                        </span>
                       ) : (
                         <span className="truncate text-[10px] text-zinc-500" title={item.name}>
                           {item.name}
