@@ -64,3 +64,4 @@ Referência: [arquitetura atual do NexusAI](./NEXUSAI_ECOSYSTEM_ARCHITECTURE.md)
 - [x] Fluxo do agente para NexusTube: ID de vídeo alucinado convertido em pesquisa por artista; plugin simulado, sem rede nem download, e resposta limitada ao resultado verificado
 - [x] Quantidade NexusTube aplicada deterministicamente: três por padrão, quantidade explícita respeitada e teto de cinco; Qwen local e handler simulado confirmaram `query=Natanzinho, limit=3`
 - [x] Consulta de URL em Web SSE e CLI com Qwen local: `web_fetch` executado e fonte oficial exposta nos dois clientes
+- [x] Geração de imagem local ponta a ponta via Web SSE com Qwen local e `DreamShaper8_LCM`: uma chamada `generate_image`, eventos de progresso até 100%, PNG 256×256 validado; o ResourceManager pausou o `llama-server` gerenciado e o modelo foi retomado depois. O teste levou ~93 s neste PC (RX 580 8 GB, RAM do sistema limitada); preferência salva foi restaurada e sessão de teste removida.
