@@ -2352,12 +2352,90 @@ def test_agent_fallback_python_call(tmp_path):
     assert '"query": "novidades recentes do llama.cpp"' in calls[0]["function"]["arguments"]
 
     cli_calls = rt._extract_fallback_tool_calls(
-        '```powershell\nweb_search -q "llama.cpp novidades"\n```\nObservações: texto simulado',
+        '```powershell\nweb_search -q "llama.cpp novidades"\n```',
         1,
     )
     assert len(cli_calls) == 1
     assert cli_calls[0]["function"]["name"] == "web_search"
     assert '"query": "llama.cpp novidades"' in cli_calls[0]["function"]["arguments"]
+
+    # Tool names mentioned inside an informational answer or tutorial code are
+    # examples, not requests to execute tools.
+    explanatory_example = '''É possível modificar um APK sem o fonte. Exemplo:
+```powershell
+$apkPath = "C:\\apps\\demo.apk"
+batch_operations -operations @(
+    @{ op="list_directory"; path=$apkPath; limit=10 }
+)
+```
+Isso é apenas uma demonstração; nenhum arquivo foi fornecido.'''
+    assert rt._extract_fallback_tool_calls(explanatory_example, 2) == []
+
+    script_example = '''```powershell
+$apkPath = "C:\\apps\\demo.apk"
+execute_powershell -command "Remove-Item $apkPath"
+```'''
+    assert rt._extract_fallback_tool_calls(script_example, 3) == []
+
+    malformed_batch = '''```json
+{"name":"batch_operations","arguments":{"operations":"@("}}
+```'''
+    assert rt._extract_fallback_tool_calls(malformed_batch, 4) == []
+
+
+@pytest.mark.asyncio
+async def test_informational_code_example_does_not_execute_fallback_tools(db_session, tmp_path, monkeypatch):
+    class InformationalProvider(BaseLLMProvider):
+        def __init__(self):
+            super().__init__(ProviderConfigContract(
+                id="local-info-example", name="Local mock", provider_type=ProviderType.LLAMA_CPP,
+                base_url="http://127.0.0.1:8080", model_id="mock-local",
+            ))
+
+        async def healthcheck(self):
+            return ProviderStatus.ONLINE, {}
+
+        async def list_models(self):
+            return ["mock-local"]
+
+        async def chat_complete(self, messages, tools=None):
+            return {"content": "É possível modificar um APK com ferramentas especializadas."}
+
+        async def chat_stream(self, messages, tools=None):
+            yield {"content": explanatory_example, "tool_calls": []}
+
+    explanatory_example = '''É possível modificar um APK sem o fonte. Exemplo:
+```powershell
+$apkPath = "C:\\apps\\demo.apk"
+batch_operations -operations @(
+    @{ op="list_directory"; path=$apkPath; limit=10 }
+)
+```
+Isso é apenas uma demonstração; nenhum arquivo foi fornecido.'''
+    provider = InformationalProvider()
+    monkeypatch.setattr("app.core.agent.runtime.build_provider_client", lambda _cfg: provider)
+    scratch = tmp_path / "session_scratch"
+    monkeypatch.setattr("app.engines.tools.builtin.get_session_scratch_dir", lambda _sid: scratch)
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path, skill_registry=SkillRegistry())
+    runtime = AgentRuntime(tool_registry=registry, skill_registry=SkillRegistry())
+    session = SessionService().create_session(db_session, title="Pergunta informativa com exemplo")
+
+    events = [event async for event in runtime.run_stream(
+        db_session,
+        session_id=session.id,
+        user_message="É possível modificar um APK sem o código-fonte?",
+        provider_override=provider.config,
+        use_context=False,
+    )]
+
+    assert not any(event["event"] == "agent.tool_call" for event in events)
+    visible = "".join(
+        event["data"].get("delta", "") for event in events if event["event"] == "message.updated"
+    )
+    assert "demonstração" in visible
+    assert not scratch.exists()
+    assert any(event["event"] == "agent.completed" for event in events)
 
 
 def test_extract_explicit_urls_for_direct_page_fetch(tmp_path):

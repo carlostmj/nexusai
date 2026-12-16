@@ -1502,10 +1502,40 @@ class AgentRuntime:
         """Extrai chamadas de ferramenta caso o modelo escreva JSON em texto no lugar de tool_calls nativo."""
         if not text:
             return []
+        stripped_text = text.strip()
+        lines = stripped_text.splitlines()
+        opening_fence = re.compile(r"^[ \t]*(?P<fence>`{3,})(?P<info>[^\r\n]*)[ \t]*$")
+        opening_match = opening_fence.match(lines[0]) if lines else None
+        is_fenced_response = bool(
+            len(lines) >= 3
+            and opening_match
+            and re.fullmatch(
+                rf"[ \t]*`{{{len(opening_match.group('fence'))},}}[ \t]*",
+                lines[-1],
+            )
+        )
+        is_explicit_tool_response = bool(re.fullmatch(
+            r"<tool(?:s|_call)>\s*[\s\S]*?\s*</tool(?:s|_call)>",
+            stripped_text,
+            re.IGNORECASE,
+        ))
+        is_raw_json_response = False
+        if stripped_text.startswith("{"):
+            try:
+                repaired = _repair_fallback_json(stripped_text)
+                _, raw_json_end = json.JSONDecoder().raw_decode(repaired)
+                is_raw_json_response = not repaired[raw_json_end:].strip()
+            except json.JSONDecodeError:
+                pass
+        is_single_line_response = len(lines) == 1
+        # Fallback calls are executable. Do not mine them out of prose or a
+        # tutorial script: require the whole response to be a direct request.
+        if not (is_fenced_response or is_explicit_tool_response or is_raw_json_response or is_single_line_response):
+            return []
         json_sources: list[str] = []
-        lines = text.splitlines(keepends=True)
+        source_lines = text.splitlines(keepends=True)
         opening_fence = re.compile(r"^[ \t]*(?P<fence>`{3,})(?P<info>[^\r\n]*)\r?\n?$")
-        for start, line in enumerate(lines):
+        for start, line in enumerate(source_lines):
             opening = opening_fence.match(line)
             if not opening:
                 continue
@@ -1514,9 +1544,9 @@ class AgentRuntime:
                 rf"^[ \t]*`{{{len(fence)},}}[ \t]*\r?\n?$"
             )
             candidates: list[str] = []
-            for end in range(start + 1, len(lines)):
-                if closing_fence.match(lines[end]):
-                    candidates.append("".join(lines[start + 1:end]))
+            for end in range(start + 1, len(source_lines)):
+                if closing_fence.match(source_lines[end]):
+                    candidates.append("".join(source_lines[start + 1:end]))
             if not candidates:
                 continue
 
@@ -1545,12 +1575,10 @@ class AgentRuntime:
                     continue
                 break
             json_sources.append(source)
-        if not json_sources:
+        if not json_sources and is_explicit_tool_response:
             json_sources = re.findall(r"<tool(?:s|_call)>\s*([\s\S]*?)\s*</tool(?:s|_call)>", text)
-        if not json_sources:
-            stripped = text.strip()
-            if stripped.startswith("{"):
-                json_sources = [stripped]
+        if not json_sources and is_raw_json_response:
+            json_sources = [stripped_text]
 
         candidates: list[str] = []
         decoder = json.JSONDecoder()
@@ -1615,6 +1643,8 @@ class AgentRuntime:
                     args_str = json.dumps({req[0]: args.strip()}, ensure_ascii=False) if req else "{}"
                 else:
                     args_str = str(args or "{}")
+                if not self._fallback_arguments_match_schema(tool_def, args_str):
+                    continue
                 extracted.append(
                     {
                         "id": f"call_fb_{iteration}_{idx}",
@@ -1630,118 +1660,156 @@ class AgentRuntime:
             return extracted
 
         # Fallback para chamadas estilo função Python ou CLI dentro de blocos de código (ex: web_search("...") ou web_search -q "...")
-        blocks = re.findall(r"```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)```", text)
+        blocks = re.findall(r"```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)```", text) if is_fenced_response else []
         if not blocks:
-            blocks = [text.strip()]
+            blocks = [stripped_text] if is_single_line_response else []
 
         for block in blocks:
             try:
                 tree = ast.parse(block.strip())
-                for idx, stmt in enumerate(tree.body):
-                    if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
-                        continue
+                if len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Call):
+                    stmt = tree.body[0]
                     call = stmt.value
                     if not isinstance(call.func, ast.Name):
-                        continue
-                    tool_name = call.func.id
-                    tool_def = self.tool_registry.get(tool_name)
-                    if not tool_def:
-                        continue
-                    prop_names = list((tool_def.definition.input_schema or {}).get("properties", {}).keys())
-                    parsed_args: dict[str, Any] = {}
-                    try:
-                        for pos_i, pos_val in enumerate(call.args):
-                            if pos_i < len(prop_names):
-                                parsed_args[prop_names[pos_i]] = ast.literal_eval(pos_val)
-                        for kw in call.keywords:
-                            if kw.arg:
-                                parsed_args[kw.arg] = ast.literal_eval(kw.value)
-                    except (ValueError, SyntaxError):
-                        continue
-                    extracted.append(
-                        {
-                            "id": f"call_fb_{iteration}_{len(extracted)}",
-                            "type": "function",
-                            "function": {
-                                "name": tool_name,
-                                "arguments": json.dumps(parsed_args, ensure_ascii=False),
-                            },
-                        }
-                    )
+                        call = None
+                    if call is not None:
+                        tool_name = call.func.id
+                        tool_def = self.tool_registry.get(tool_name)
+                        if tool_def is None:
+                            call = None
+                    if call is not None and tool_def is not None:
+                        prop_names = list((tool_def.definition.input_schema or {}).get("properties", {}).keys())
+                        parsed_args: dict[str, Any] = {}
+                        try:
+                            for pos_i, pos_val in enumerate(call.args):
+                                if pos_i < len(prop_names):
+                                    parsed_args[prop_names[pos_i]] = ast.literal_eval(pos_val)
+                            for kw in call.keywords:
+                                if kw.arg:
+                                    parsed_args[kw.arg] = ast.literal_eval(kw.value)
+                        except (ValueError, SyntaxError):
+                            parsed_args = {}
+                        if self._fallback_arguments_match_schema(tool_def, parsed_args):
+                            extracted.append(
+                                {
+                                    "id": f"call_fb_{iteration}_{len(extracted)}",
+                                    "type": "function",
+                                    "function": {
+                                        "name": tool_name,
+                                        "arguments": json.dumps(parsed_args, ensure_ascii=False),
+                                    },
+                                }
+                            )
             except SyntaxError:
                 pass
 
             if extracted:
                 return extracted
 
-            # Fallback CLI-style (ex: web_search -q "llama.cpp novidades" ou web_fetch "https://...")
-            for line in block.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    parts = shlex.split(line)
-                except ValueError:
-                    continue
-                if not parts:
-                    continue
-                tool_name = parts[0].lower()
-                tool_def = self.tool_registry.get(tool_name)
-                if not tool_def:
-                    continue
-                prop_names = list((tool_def.definition.input_schema or {}).get("properties", {}).keys())
-                parsed_args: dict[str, Any] = {}
-                if tool_name in ("execute_powershell", "execute_python") and len(parts) > 1 and not parts[1].lower().startswith(("-command", "--command", "-code", "--code")):
-                    parsed_args[prop_names[0]] = " ".join(parts[1:])
-                else:
-                    pos_idx = 0
-                    i = 1
-                    while i < len(parts):
-                        tok = parts[i]
-                        if "=" in tok and not tok.startswith("-"):
-                            key, value = tok.split("=", 1)
-                            if key in prop_names:
-                                if value.startswith(f"{key}="):
-                                    value = value[len(key) + 1:]
-                                parsed_args[key] = value.replace("\\n", "\n").replace('\\"', '"')
-                                i += 1
-                                continue
-                        flag = tok.lstrip("-").lower() if tok.startswith("-") else ""
-                        if flag and i + 1 < len(parts):
-                            matched_prop = next(
-                                (
-                                    p
-                                    for p in prop_names
-                                    if p.lower() == flag
-                                    or (len(flag) == 1 and p.lower().startswith(flag))
-                                    or flag.endswith(p.lower())
-                                ),
-                                None,
-                            )
-                            if matched_prop:
-                                parsed_args[matched_prop] = parts[i + 1]
-                                i += 2
-                                continue
-                        if tok.startswith("-") and not flag:
+            # CLI-style fallback is accepted only when the first meaningful
+            # line itself is a tool command. This excludes commands embedded
+            # later in ordinary PowerShell/Python examples.
+            tool_lines = [line.strip() for line in block.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+            if not tool_lines:
+                continue
+            line = tool_lines[0]
+            try:
+                parts = shlex.split(line)
+            except ValueError:
+                continue
+            if not parts:
+                continue
+            tool_name = parts[0].lower()
+            tool_def = self.tool_registry.get(tool_name)
+            if not tool_def:
+                continue
+            prop_names = list((tool_def.definition.input_schema or {}).get("properties", {}).keys())
+            parsed_args: dict[str, Any] = {}
+            if tool_name in ("execute_powershell", "execute_python") and len(parts) > 1 and not parts[1].lower().startswith(("-command", "--command", "-code", "--code")):
+                parsed_args[prop_names[0]] = " ".join(parts[1:])
+            else:
+                pos_idx = 0
+                i = 1
+                while i < len(parts):
+                    tok = parts[i]
+                    if "=" in tok and not tok.startswith("-"):
+                        key, value = tok.split("=", 1)
+                        if key in prop_names:
+                            if value.startswith(f"{key}="):
+                                value = value[len(key) + 1:]
+                            parsed_args[key] = value.replace("\\n", "\n").replace('\\"', '"')
                             i += 1
                             continue
-                        if pos_idx < len(prop_names):
-                            parsed_args[prop_names[pos_idx]] = tok
-                            pos_idx += 1
+                    flag = tok.lstrip("-").lower() if tok.startswith("-") else ""
+                    if flag and i + 1 < len(parts):
+                        matched_prop = next(
+                            (
+                                p
+                                for p in prop_names
+                                if p.lower() == flag
+                                or (len(flag) == 1 and p.lower().startswith(flag))
+                                or flag.endswith(p.lower())
+                            ),
+                            None,
+                        )
+                        if matched_prop:
+                            parsed_args[matched_prop] = parts[i + 1]
+                            i += 2
+                            continue
+                    if tok.startswith("-") and not flag:
                         i += 1
-                extracted.append(
-                    {
-                        "id": f"call_fb_{iteration}_{len(extracted)}",
-                        "type": "function",
-                        "function": {
-                            "name": tool_name,
-                            "arguments": json.dumps(parsed_args, ensure_ascii=False),
-                        },
-                    }
-                )
+                        continue
+                    if pos_idx < len(prop_names):
+                        parsed_args[prop_names[pos_idx]] = tok
+                        pos_idx += 1
+                    i += 1
+            if not self._fallback_arguments_match_schema(tool_def, parsed_args):
+                continue
+            extracted.append(
+                {
+                    "id": f"call_fb_{iteration}_{len(extracted)}",
+                    "type": "function",
+                    "function": {
+                        "name": tool_name,
+                        "arguments": json.dumps(parsed_args, ensure_ascii=False),
+                    },
+                }
+            )
             if extracted:
                 return extracted
         return extracted
+
+    @staticmethod
+    def _fallback_arguments_match_schema(tool_def: Any, raw_args: Any) -> bool:
+        """Reject malformed fallback payloads before they reach a tool handler."""
+        if isinstance(raw_args, str):
+            try:
+                args = json.loads(raw_args)
+            except json.JSONDecodeError:
+                return False
+        else:
+            args = raw_args
+        if not isinstance(args, dict):
+            return False
+        schema = tool_def.definition.input_schema or {}
+        if any(key not in args for key in schema.get("required") or []):
+            return False
+        properties = schema.get("properties") or {}
+        for key, value in args.items():
+            expected = properties.get(key, {}).get("type")
+            if expected == "array" and not isinstance(value, list):
+                return False
+            if expected == "object" and not isinstance(value, dict):
+                return False
+            if expected == "string" and not isinstance(value, str):
+                return False
+            if expected == "integer" and not (isinstance(value, int) and not isinstance(value, bool)):
+                return False
+            if expected == "number" and not (isinstance(value, (int, float)) and not isinstance(value, bool)):
+                return False
+            if expected == "boolean" and not isinstance(value, bool):
+                return False
+        return True
 
     async def run_stream(
         self,
