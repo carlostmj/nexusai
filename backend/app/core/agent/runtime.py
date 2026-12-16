@@ -111,14 +111,19 @@ def _is_project_validation_request(intent: str, permission_mode: str) -> bool:
 def _is_project_request(intent: str, permission_mode: str) -> bool:
     if permission_mode == "read_only":
         return False
-    return bool(re.search(
+    project_or_file_target = (
+        r"\b(?:projeto|sistema|app|aplicacao|site|api|servidor|localhost|arquivo|arquivos)\b"
+    )
+    action = (
         r"\b(?:crie|criar|gere|gerar|monte|montar|faca|inicie|iniciar|suba|subir|rode|rodar|"
         r"corrija|corrigir|edite|editar|altere|alterar|implemente|implementar|refatore|refatorar|"
         r"conserte|consertar|valide|validar|teste|testar)\b"
-        r".*\b(?:projeto|sistema|app|aplicacao|site|api|servidor|localhost|arquivo|arquivos|teste|testes)\b"
-        r"|\b(?:inicie|iniciar|rode|rodar|suba|subir)\b.*\blocalhost\b",
-        intent,
-    ))
+    )
+    return bool(
+        re.search(action + r".*" + project_or_file_target, intent)
+        or re.search(r"\b(?:inicie|iniciar|rode|rodar|suba|subir)\b.*\blocalhost\b", intent)
+        or re.search(r"\b(?:pytest|unittest)\b", intent)
+    )
 
 
 def _is_media_download_request(intent: str, media_skill_active: bool) -> bool:

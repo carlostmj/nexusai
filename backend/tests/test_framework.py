@@ -1340,6 +1340,12 @@ def test_runtime_quality_guards_understand_batched_operations(tmp_path):
     assert _is_python_project_request(True, "crie projeto calculadora py", "Crie calculadora.py")
     assert not _is_python_project_request(False, "crie projeto python", "Crie app.py")
     assert not _is_project_request("execute run project tests no projeto scratch demo", "auto")
+    assert not _is_project_request(normalize(
+        "Gere um WAV com uma frase de teste local de voz, sem usar nuvem."
+    ), "auto")
+    assert _is_project_request(normalize(
+        "Crie um projeto Python e execute testes com unittest."
+    ), "auto")
     assert _is_project_validation_request("execute run project tests no projeto scratch demo", "auto")
     assert not _is_project_validation_request("execute run project tests no projeto scratch demo", "read_only")
     assert _normalize_tool_arguments("run_project_tests", {"project_folder": "scratch/demo"}) == {
@@ -2743,6 +2749,41 @@ async def test_agent_uses_only_verified_audio_fx_result(tmp_path, db_session, mo
 
 
 @pytest.mark.asyncio
+async def test_transcribe_audio_accepts_local_session_artifact_url(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.container import container
+    from app.engines.tools import builtin
+
+    artifact_dir = tmp_path / "artifacts"
+    audio_path = artifact_dir / "voice-session" / "art_local.wav"
+    audio_path.parent.mkdir(parents=True)
+    audio_path.write_bytes(b"RIFF-local-wav")
+    monkeypatch.setattr(builtin.settings, "artifacts_dir", artifact_dir)
+    captured = {}
+
+    async def transcribe(*, audio_path, language, model_id=None):
+        captured.update(path=audio_path, language=language, model_id=model_id)
+        return "A temperatura hoje é vinte graus."
+
+    monkeypatch.setattr(container, "audio_adapter", SimpleNamespace(transcribe=transcribe))
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path / "workspace")
+
+    result = await registry.get("transcribe_audio").handler({
+        "path": "/api/v1/artifacts/voice-session/art_local.wav",
+        "language": "pt",
+    })
+
+    assert result == {
+        "ok": True,
+        "transcript": "A temperatura hoje é vinte graus.",
+        "language": "pt",
+    }
+    assert captured == {"path": audio_path.resolve(), "language": "pt", "model_id": None}
+
+
+@pytest.mark.asyncio
 async def test_agent_replaces_hallucinated_youtube_id_with_search_and_verified_result(
     tmp_path, db_session, monkeypatch,
 ):
@@ -3173,6 +3214,37 @@ async def test_audio_engine_tts_generates_wav(tmp_path):
     assert art.mime_type in ("audio/mpeg", "audio/wav")
     assert art.size_bytes > 44
     assert Path(art.path).exists()
+
+
+def test_short_audio_vad_fallback_keeps_speech_but_skips_silence(tmp_path, monkeypatch):
+    import array
+    import wave
+
+    from app.ecosystem.audio import AudioEngineAdapter
+
+    adapter = AudioEngineAdapter(models_dir=tmp_path / "models", artifacts_dir=tmp_path / "artifacts")
+    vad_model = tmp_path / "silero_vad.onnx"
+    vad_model.write_bytes(b"test")
+    monkeypatch.setattr(adapter, "_resolve_vad_model", lambda model_id=None: vad_model)
+    monkeypatch.setattr(adapter, "detect_speech_segments", lambda *_a, **_k: {
+        "duration_sec": 1.5, "speech_ratio": 0.0, "segments": [],
+    })
+
+    speech = tmp_path / "short_speech.wav"
+    silence = tmp_path / "short_silence.wav"
+    with wave.open(str(speech), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24_000)
+        wf.writeframes(array.array("h", [1200, -1200] * 18_000).tobytes())
+    with wave.open(str(silence), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24_000)
+        wf.writeframes(b"\x00\x00" * 36_000)
+
+    assert adapter._has_speech_vad(speech) is True
+    assert adapter._has_speech_vad(silence) is False
 
 
 @pytest.mark.asyncio

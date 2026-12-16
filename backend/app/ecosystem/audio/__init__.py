@@ -368,7 +368,26 @@ class AudioEngineAdapter(BaseEngineAdapter):
             return True
         try:
             res = self.detect_speech_segments(audio_path, threshold=0.25)
-            return bool(res.get("segments"))
+            if res.get("segments"):
+                return True
+            # Silero can miss short, clearly audible utterances (for example a
+            # short Kokoro WAV). Do not discard those before Whisper can decode
+            # them; use waveform energy only for this short-clip fallback so
+            # genuine silence still avoids loading the ASR model.
+            if float(res.get("duration_sec") or 0.0) > 2.5:
+                return False
+            import numpy as np
+            import wave
+            with wave.open(str(audio_path), "rb") as wf:
+                width = wf.getsampwidth()
+                raw = wf.readframes(wf.getnframes())
+            if width == 2 and raw:
+                samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+                rms = float(np.sqrt(np.mean(samples * samples)) / 32768.0)
+                return rms >= 0.003
+            # Unknown sample formats should reach Whisper rather than risk
+            # dropping speech based on an incomplete energy estimate.
+            return True
         except Exception:
             return True
 

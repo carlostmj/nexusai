@@ -1171,8 +1171,8 @@ def register_builtin_tools(
         path = str(args.get("path") or "").strip()
         language = str(args.get("language") or "pt")
         model_id = args.get("model_id")
-        target = resolve_workspace_path(path, ws)
-        if not target.exists():
+        target = _resolve_audio_input(path)
+        if not target.is_file():
             return {"ok": False, "error": f"Arquivo de áudio não encontrado: {path}"}
         # Audio stays local even if an old saved preference still contains a Ynix model ID.
         local_model_id = None if str(model_id or "").startswith("ynix:") else model_id
@@ -1536,7 +1536,7 @@ def register_builtin_tools(
         ("generate_image", "Gera imagens pelo modelo salvo na preferência de Imagem; seleção local é padrão e Ynix exige seleção explícita.", "media", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"prompt": {"type": "string"}, "negative_prompt": {"type": "string"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "steps": {"type": "integer"}, "model_id": {"type": "string"}}, "required": ["prompt"]}, generate_image_tool),
         ("analyze_image", "Analisa imagens, prints ou documentos (OCR/VQA) usando modelo de visão local multimodal (Qwen3.5-4B / Holo1.5-3B).", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "question": {"type": "string"}, "model_id": {"type": "string"}}, "required": ["path"]}, analyze_image_tool),
         ("text_to_speech", "Converte texto em áudio falado (.wav) usando o Audio Engine (/engine/audio).", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"text": {"type": "string"}, "emotion": {"type": "string", "enum": ["neutro", "animado", "feliz", "brincalhao", "sarcastico", "serio", "calmo", "triste"]}, "model_id": {"type": "string"}}, "required": ["text"]}, text_to_speech_tool),
-        ("transcribe_audio", "Transcreve um arquivo de áudio do workspace localmente usando whisper.cpp.", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "language": {"type": "string"}, "model_id": {"type": "string"}}, "required": ["path"]}, transcribe_audio_tool),
+        ("transcribe_audio", "Transcreve arquivos de áudio no workspace ou URLs locais de artefatos (`/api/v1/artifacts/{session_id}/{filename}`) usando whisper.cpp.", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "language": {"type": "string"}, "model_id": {"type": "string"}}, "required": ["path"]}, transcribe_audio_tool),
         ("generate_3d", "Gera modelos 3D reais (.glb/.obj) a partir de prompt ou image_path usando o 3D Engine (/engine/model3d).", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"prompt": {"type": "string"}, "image_path": {"type": "string"}}}, generate_3d_tool),
         ("generate_video", "Gera vídeo (.mp4) a partir de prompt ou imagem usando o Video Engine (/engine/video).", "media", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"prompt": {"type": "string"}, "image_path": {"type": "string"}, "duration_seconds": {"type": "integer"}}}, generate_video_tool),
         ("detect_speech_segments", "Analisa arquivo WAV via Silero VAD (ONNX) retornando trechos de fala e taxa de voz.", "media", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "model_id": {"type": "string"}}, "required": ["path"]}, detect_speech_segments_tool),
