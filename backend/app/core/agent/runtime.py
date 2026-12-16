@@ -36,6 +36,13 @@ from app.providers.registry import build_provider_client, get_active_provider_co
 
 def _user_forbids_command_execution(intent: str) -> bool:
     """Detect explicit requests to defer command/script execution."""
+    # Do not read an epistemic requirement ("don't claim it passed without
+    # running tests") as an instruction to skip the tests themselves.
+    intent = re.sub(
+        r"\bnao\b.{0,40}?\b(?:diga|afirme|declare|alegue|garanta)\b"
+        r".{0,100}?\bsem\s+(?:executar|rodar|iniciar)\b.{0,40}?\b(?:testes?|scripts?|comandos?)\b",
+        " ", intent,
+    )
     return bool(re.search(
         r"\b(?:nao|nunca)\s+(?:execute|executar|rode|rodar|inicie|iniciar|use|utilize)\b"
         r".{0,50}\b(?:testes?|scripts?|programas?)\b"
@@ -209,6 +216,33 @@ def _media_download_reply(output: Any, error: str | None = None) -> str:
 
     return str(output.get("error") or output.get("note") or error
                or "O NexusTube não encontrou um arquivo disponível para baixar.")
+
+
+def _requested_project_files(message: str, requested_target: str | None) -> list[str]:
+    """Return file paths explicitly named by the user, rooted in the project target."""
+    if not requested_target:
+        return []
+    pattern = re.compile(
+        r"(?<![\w.-])(?:[A-Za-z]:[\\/])?[\w.-]+(?:[\\/][\w.-]+)*"
+        r"\.(?:py|md|toml|cfg|ini|json|ya?ml|txt)\b",
+        re.IGNORECASE,
+    )
+    target = requested_target.replace("\\", "/").rstrip("/")
+    expected: list[str] = []
+    seen: set[str] = set()
+    for match in pattern.finditer(message or ""):
+        path = match.group(0).replace("\\", "/")
+        if re.match(r"^[A-Za-z]:/", path):
+            normalized = path
+        elif path.casefold() == target.casefold() or path.casefold().startswith(target.casefold() + "/"):
+            normalized = path
+        else:
+            normalized = f"{target}/{path.lstrip('./')}"
+        key = normalized.casefold()
+        if key not in seen:
+            expected.append(normalized)
+            seen.add(key)
+    return expected
 
 
 def _normalize_requested_test_paths(
@@ -442,10 +476,28 @@ def _requested_relative_target(message: str) -> str | None:
         re.IGNORECASE,
     )
     if not match:
+        match = re.search(
+            r"((?:scratch|workspace)(?:[/\\][a-z0-9_.-]+)+)",
+            message,
+            re.IGNORECASE,
+        )
+    if not match:
         return None
     # The path often ends at sentence punctuation ("scratch/app."). Trailing
     # dots are not valid Windows directory suffixes and must not enter target.
-    return match.group(1).rstrip(".,;:!?").replace("\\", "/") or None
+    target = match.group(1).rstrip(".,;:!?").replace("\\", "/")
+    parts = list(PurePosixPath(target).parts)
+    if parts and PurePosixPath(parts[-1]).suffix.casefold() in {
+        ".py", ".md", ".toml", ".cfg", ".ini", ".json", ".yaml", ".yml", ".txt",
+    }:
+        if parts[0].casefold() in {"scratch", "workspace"} and len(parts) > 2:
+            parts = parts[:2]
+        else:
+            parts.pop()
+            if parts and parts[-1].casefold() in {"test", "tests", "src", "app", "lib"}:
+                parts.pop()
+        target = "/".join(parts)
+    return target or None
 
 
 def _requested_target_from_root(root: Path) -> str | None:
@@ -1050,11 +1102,30 @@ def _strip_fallback_tool_blocks(text: str, calls: list[dict[str, Any]]) -> str:
     def strip_block(match: re.Match[str]) -> str:
         return "" if is_tool_payload(match.group("body")) else match.group(0)
 
-    cleaned = re.sub(
-        r"(?P<fence>`{3,})[^\r\n]*\r?\n(?P<body>[\s\S]*?)(?P=fence)",
-        strip_block,
-        text,
-    )
+    fenced_spans: list[tuple[int, int]] = []
+    lines = text.splitlines(keepends=True)
+    offsets: list[int] = []
+    offset = 0
+    for line in lines:
+        offsets.append(offset)
+        offset += len(line)
+    opening_fence = re.compile(r"^[ \t]*(?P<fence>`{3,})(?P<info>[^\r\n]+)\r?\n?$")
+    for start, line in enumerate(lines):
+        opening = opening_fence.match(line)
+        if not opening:
+            continue
+        fence = opening.group("fence")
+        closing_fence = re.compile(rf"^[ \t]*`{{{len(fence)},}}[ \t]*\r?\n?$")
+        for end in range(start + 1, len(lines)):
+            if not closing_fence.match(lines[end]):
+                continue
+            body = "".join(lines[start + 1:end])
+            if is_tool_payload(body):
+                fenced_spans.append((offsets[start], offsets[end] + len(lines[end])))
+                break
+    cleaned = text
+    for start, end in sorted(fenced_spans, reverse=True):
+        cleaned = cleaned[:start] + cleaned[end:]
     cleaned = re.sub(
         r"<tool(?:s|_call)>\s*(?P<body>[\s\S]*?)\s*</tool(?:s|_call)>",
         strip_block,
@@ -1426,12 +1497,49 @@ class AgentRuntime:
         """Extrai chamadas de ferramenta caso o modelo escreva JSON em texto no lugar de tool_calls nativo."""
         if not text:
             return []
-        json_sources = [
-            match.group("body")
-            for match in re.finditer(
-                r"(?P<fence>`{3,})[^\r\n]*\r?\n(?P<body>[\s\S]*?)(?P=fence)", text
+        json_sources: list[str] = []
+        lines = text.splitlines(keepends=True)
+        opening_fence = re.compile(r"^[ \t]*(?P<fence>`{3,})(?P<info>[^\r\n]*)\r?\n?$")
+        for start, line in enumerate(lines):
+            opening = opening_fence.match(line)
+            if not opening:
+                continue
+            fence = opening.group("fence")
+            closing_fence = re.compile(
+                rf"^[ \t]*`{{{len(fence)},}}[ \t]*\r?\n?$"
             )
-        ]
+            candidates: list[str] = []
+            for end in range(start + 1, len(lines)):
+                if closing_fence.match(lines[end]):
+                    candidates.append("".join(lines[start + 1:end]))
+            if not candidates:
+                continue
+
+            # Tool JSON can contain a README with its own Markdown fences. Do
+            # not treat those inner fences as the end of the outer JSON block:
+            # keep checking candidates until the repaired body contains a
+            # complete registered tool call.
+            source = candidates[-1]
+            for candidate in candidates:
+                repaired = _repair_fallback_json(candidate)
+                cursor = 0
+                while (object_start := repaired.find("{", cursor)) >= 0:
+                    try:
+                        obj, _ = json.JSONDecoder().raw_decode(repaired[object_start:])
+                    except json.JSONDecodeError:
+                        cursor = object_start + 1
+                        continue
+                    if isinstance(obj, dict):
+                        name = obj.get("name")
+                        if (isinstance(name, str) and self.tool_registry.get(name)
+                                and ("arguments" in obj or "parameters" in obj)):
+                            source = candidate
+                            break
+                    cursor = object_start + 1
+                else:
+                    continue
+                break
+            json_sources.append(source)
         if not json_sources:
             json_sources = re.findall(r"<tool(?:s|_call)>\s*([\s\S]*?)\s*</tool(?:s|_call)>", text)
         if not json_sources:
@@ -2061,6 +2169,7 @@ class AgentRuntime:
         nudged_incomplete_project = False
         nudged_validation_before_write = False
         nudged_missing_project_tests = False
+        nudged_missing_project_files = False
         nudged_unvalidated_code = False
         nudged_tool_retry = False
         nudged_repeat_tool = False
@@ -2521,6 +2630,91 @@ class AgentRuntime:
                 full_text = ""
 
             validation_target = requested_target or _infer_project_validation_path(turn_tool_trace)
+            required_project_files_missing: list[str] = []
+            if is_project_request and is_python_project_request and validation_target:
+                required_paths = _requested_project_files(user_message, validation_target)
+                if required_paths:
+                    available_paths: set[str] = set()
+
+                    def record_project_path(value: Any) -> None:
+                        if isinstance(value, str) and value.strip():
+                            normalized = value.replace("\\", "/").strip()
+                            normalized = re.sub(r"^(?:\./)+", "", normalized).casefold()
+                            available_paths.add(normalized)
+
+                    for item in _flatten_tool_trace(turn_tool_trace):
+                        if item.get("name") in {"write_file", "edit_file"} and item.get("ok"):
+                            record_project_path(item.get("path"))
+                    from app.engines.tools.builtin import resolve_workspace_path
+                    for path in required_paths:
+                        try:
+                            if resolve_workspace_path(path).is_file():
+                                record_project_path(path)
+                        except (OSError, ValueError):
+                            pass
+                    for call in tool_calls:
+                        name = call.get("function", {}).get("name")
+                        try:
+                            args = json.loads(call.get("function", {}).get("arguments") or "{}")
+                        except (TypeError, json.JSONDecodeError):
+                            args = {}
+                        if name in {"write_file", "edit_file"} and isinstance(args, dict):
+                            record_project_path(args.get("path"))
+                        elif name == "batch_operations" and isinstance(args, dict):
+                            for operation in args.get("operations") or []:
+                                if isinstance(operation, dict) and operation.get("op") in {"write_file", "edit_file"}:
+                                    record_project_path(operation.get("path"))
+
+                    missing_paths = [
+                        path for path in required_paths
+                        if path.replace("\\", "/").casefold() not in available_paths
+                    ]
+                    if missing_paths:
+                        required_project_files_missing = missing_paths
+                        tool_calls = [
+                            call for call in tool_calls
+                            if call.get("function", {}).get("name") != "run_project_tests"
+                        ]
+                        has_pending_file_writes = False
+                        for call in tool_calls:
+                            name = call.get("function", {}).get("name")
+                            try:
+                                args = json.loads(call.get("function", {}).get("arguments") or "{}")
+                            except (TypeError, json.JSONDecodeError):
+                                args = {}
+                            if name in {"write_file", "edit_file"}:
+                                has_pending_file_writes = True
+                            elif name == "batch_operations" and isinstance(args, dict):
+                                has_pending_file_writes = has_pending_file_writes or any(
+                                    isinstance(operation, dict)
+                                    and operation.get("op") in {"write_file", "edit_file"}
+                                    for operation in (args.get("operations") or [])
+                                )
+                        if not nudged_missing_project_files:
+                            nudged_missing_project_files = True
+                            transient_nudges.append({
+                                "role": "user",
+                                "content": (
+                                    "[SISTEMA] Antes da validação, crie os arquivos explicitamente pedidos que ainda faltam: "
+                                    + ", ".join(f"`{path}`" for path in missing_paths)
+                                    + ". Use `batch_operations` com o conteúdo completo e correto de cada arquivo. "
+                                    "Não repita arquivos já gravados nem execute run_project_tests ainda; depois que "
+                                    "as gravações retornarem ok=true, valide o projeto."
+                                ),
+                            })
+                            if not has_pending_file_writes:
+                                continue
+                        elif not has_pending_file_writes:
+                            force_final_answer = True
+                            forced_project_final_text = (
+                                "Não executei os testes: ainda faltam arquivos solicitados no projeto: "
+                                + ", ".join(missing_paths)
+                                + "."
+                            )
+                            tool_calls = [
+                                call for call in tool_calls
+                                if call.get("function", {}).get("name") not in {"run_project_tests"}
+                            ]
             if (
                 is_python_project_request
                 and validation_target
@@ -2620,7 +2814,7 @@ class AgentRuntime:
                         "A criacao do projeto ficou incompleta."
                     )
                     tool_calls = []
-                if needs_validation and not has_test_call:
+                if needs_validation and not has_test_call and not required_project_files_missing:
                     # Small local models sometimes try to execute the test source
                     # with execute_python, whose cwd is the workspace root. Replace
                     # that test-shaped call with the project runner, which sets the

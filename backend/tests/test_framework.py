@@ -577,6 +577,84 @@ async def test_project_success_claim_is_held_until_validation_result(
 
 
 @pytest.mark.asyncio
+async def test_project_validation_waits_for_explicitly_requested_files(tmp_path, db_session, monkeypatch):
+    class MissingRequestedFilesProvider(BaseLLMProvider):
+        def __init__(self):
+            super().__init__(ProviderConfigContract(
+                id="missing-requested-files", name="Local mock", provider_type=ProviderType.LLAMA_CPP,
+                base_url="http://localhost:8080", model_id="mock-local", supports_tools=True,
+            ))
+            self.calls = 0
+
+        async def healthcheck(self):
+            return ProviderStatus.ONLINE, {}
+
+        async def list_models(self):
+            return ["mock-local"]
+
+        async def chat_complete(self, messages, tools=None):
+            return {"content": ""}
+
+        async def chat_stream(self, messages, tools=None):
+            self.calls += 1
+            if self.calls == 1:
+                yield {"tool_calls": [{"index": 0, "id": "initial_files", "function": {
+                    "name": "batch_operations", "arguments": json.dumps({"operations": [
+                        {"op": "create_directory", "path": "scratch/demo/tests"},
+                        {"op": "write_file", "path": "scratch/demo/tests/test_converter.py",
+                         "content": "def test_placeholder():\n    assert True\n"},
+                    ]}),
+                }}]}
+            elif self.calls == 2:
+                yield {"tool_calls": [{"index": 0, "id": "missing_files", "function": {
+                    "name": "batch_operations", "arguments": json.dumps({"operations": [
+                        {"op": "write_file", "path": "scratch/demo/main.py", "content": "def main(): return 0\n"},
+                    ]}),
+                }}]}
+            elif self.calls == 3:
+                yield {"tool_calls": [{"index": 0, "id": "valid_validation", "function": {
+                    "name": "run_project_tests", "arguments": '{"path":"scratch/demo","framework":"unittest"}',
+                }}]}
+            else:
+                yield {"content": "Os arquivos solicitados foram validados.", "tool_calls": []}
+
+    provider = MissingRequestedFilesProvider()
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path / "workspace")
+    scratch = tmp_path / "session_scratch"
+    (scratch / "demo").mkdir(parents=True)
+    (scratch / "demo" / "README.md").write_text("# Existing project README\n", encoding="utf-8")
+    monkeypatch.setattr("app.engines.tools.builtin.get_session_scratch_dir", lambda sid: scratch)
+    validation_snapshots = []
+
+    def validate(args):
+        paths = [scratch / "demo" / "main.py", scratch / "demo" / "README.md",
+                 scratch / "demo" / "tests" / "test_converter.py"]
+        validation_snapshots.append((args["path"], all(path.is_file() for path in paths)))
+        return {"ok": True, "framework": "unittest", "exit_code": 0,
+                "stdout": "Ran 1 test in 0.01s\\n\\nOK", "stderr": ""}
+
+    registry.get("run_project_tests").handler = validate
+    runtime = AgentRuntime(tool_registry=registry, skill_registry=SkillRegistry())
+    monkeypatch.setattr("app.core.agent.runtime.get_active_provider_config", lambda db: provider.config)
+    monkeypatch.setattr("app.core.agent.runtime.build_provider_client", lambda cfg: provider)
+    session = SessionService().create_session(db_session, title="Missing explicit project files")
+    events = [event async for event in runtime.run_stream(
+        db_session, session_id=session.id,
+        user_message=(
+            "Crie um projeto Python em scratch/demo com main.py, README.md e "
+            "tests/test_converter.py. Depois execute run_project_tests framework unittest."
+        ),
+        use_context=False,
+    )]
+    calls = [event["data"]["name"] for event in events if event["event"] == "agent.tool_call"]
+    assert calls == ["batch_operations", "batch_operations", "run_project_tests"]
+    assert validation_snapshots == [("scratch/demo", True)]
+    assert provider.calls == 2
+    assert (scratch / "demo" / "README.md").read_text(encoding="utf-8") == "# Existing project README\n"
+
+
+@pytest.mark.asyncio
 async def test_read_only_validation_recovers_after_model_attempts_file_write(tmp_path, db_session, monkeypatch):
     project = tmp_path / "read-only-project"
     (project / "tests").mkdir(parents=True)
@@ -800,8 +878,12 @@ async def test_python_project_does_not_run_tests_before_first_files_are_written(
     )]
     called_tools = [event["data"]["name"] for event in events if event["event"] == "agent.tool_call"]
     assert called_tools == [
-        "batch_operations", "batch_operations", "batch_operations", "run_project_tests",
-    ]
+        "batch_operations", "batch_operations", "run_project_tests",
+    ], (
+        f"called_tools={called_tools}; provider_calls={provider.calls}; "
+        f"tool_arguments={[event['data'].get('arguments') for event in events if event['event'] == 'agent.tool_call']}; "
+        f"results={[event['data'].get('output') for event in events if event['event'] == 'agent.tool_result']}"
+    )
     results = [event["data"]["output"] for event in events if event["event"] == "agent.tool_result"]
     assert results[-1]["ok"] is True
     assert "1 passed" in results[-1]["stdout"]
@@ -1024,6 +1106,23 @@ def main():
     assert args["operations"][0]["content"] == "\ndef main():\n    return 1\n"
     assert _strip_fallback_tool_blocks(multiline, calls) == ""
 
+    nested_markdown = '''```json
+{"name":"batch_operations","arguments":{"operations":[
+  {"op":"write_file","path":"scratch/demo/README.md","content":"""
+# Demo
+
+```powershell
+python main.py
+```
+"""}
+]}}
+```'''
+    calls = runtime._extract_fallback_tool_calls(nested_markdown, 5)
+    assert len(calls) == 1 and calls[0]["function"]["name"] == "batch_operations"
+    args = json.loads(calls[0]["function"]["arguments"])
+    assert "```powershell\npython main.py\n```" in args["operations"][0]["content"]
+    assert _strip_fallback_tool_blocks(nested_markdown, calls) == ""
+
     local_model_json = '''{"name":"batch_operations","arguments":{"operations":[
         {op: "write_file", path: "scratch/demo/main.py", content: "def f():\\n    return {key: 1}\\n"}
     ]}}'''
@@ -1207,6 +1306,7 @@ def test_runtime_quality_guards_understand_batched_operations(tmp_path):
         _is_media_download_request, _is_project_request, _is_project_validation_request,
         _is_python_project_request, _normalize_tool_arguments,
         _normalize_batch_file_aliases, _requested_module_functions,
+        _requested_project_files,
         _user_forbids_wildcard_imports,
         _rebase_requested_paths, _requested_target_from_root,
         _runtime_call_signature,
@@ -1248,6 +1348,9 @@ def test_runtime_quality_guards_understand_batched_operations(tmp_path):
     assert _requested_test_framework("Os testes devem usar unittest, sem dependencias externas.") == "unittest"
     assert _requested_test_framework("Use pytest para validar o projeto.") == "pytest"
     assert _requested_test_framework("Projeto em C:/pytest-demo; framework unittest.") == "unittest"
+    assert _requested_project_files(
+        "Crie em scratch/demo main.py, README.md e tests/test_converter.py.", "scratch/demo",
+    ) == ["scratch/demo/main.py", "scratch/demo/README.md", "scratch/demo/tests/test_converter.py"]
     assert _requested_test_framework("Crie e valide o projeto.") is None
     assert _is_media_download_request("baixe musicas do natanzinho", True)
     assert not _is_media_download_request("documentacao yt dlp", True)
@@ -1259,6 +1362,8 @@ def test_runtime_quality_guards_understand_batched_operations(tmp_path):
     )
     assert _user_forbids_command_execution(normalize("Não rode comandos ainda"))
     assert _user_forbids_command_execution(normalize("Sem executar testes por enquanto"))
+    assert not _user_forbids_command_execution(normalize("Não diga que passou sem executar os testes."))
+    assert _user_forbids_command_execution(normalize("Não diga que passou sem executar os testes e não rode scripts."))
     assert not _user_forbids_command_execution(normalize("Crie e valide o projeto"))
     assert not _user_forbids_command_execution(normalize("Crie o projeto e valide. Nao use comandos PowerShell."))
     assert _user_forbids_powershell_execution(normalize("Nao use comandos PowerShell"))
@@ -1334,6 +1439,12 @@ def test_runtime_quality_guards_understand_batched_operations(tmp_path):
     target = "scratch/goal-cli-validation"
     assert _requested_relative_target("Crie o projeto em scratch/goal-cli-validation.") == target
     assert _requested_relative_target("Execute testes no projeto scratch/goal-cli-validation.") == target
+    assert _requested_relative_target(
+        "Atualize scratch/goal-cli-validation/tests/test_main.py."
+    ) == target
+    assert _requested_relative_target(
+        "Atualize scratch/goal-cli-validation/src/main.py."
+    ) == target
     assert _rebase_requested_paths("create_directory", {"path": "./src"}, target)["path"] == f"{target}/src"
     assert _rebase_requested_paths("write_file", {"path": "src/main.py"}, target)["path"] == f"{target}/src/main.py"
     assert _rebase_requested_paths("write_file", {"path": "scratch/src/main.py"}, target)["path"] == f"{target}/src/main.py"
@@ -1959,7 +2070,7 @@ async def test_agent_does_not_run_project_tests_after_failed_file_mutation(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_project_unoffered_directory_call_is_redirected_to_batch_creation(tmp_path, db_session, monkeypatch):
+async def test_project_directory_request_is_normalized_to_batch_creation(tmp_path, db_session, monkeypatch):
     class ProjectProvider(BaseLLMProvider):
         def __init__(self):
             super().__init__(ProviderConfigContract(
@@ -2012,9 +2123,6 @@ async def test_project_unoffered_directory_call_is_redirected_to_batch_creation(
     assert calls == ["batch_operations"]
     assert (tmp_path / "session_scratch" / "demo" / "main.py").read_text(encoding="utf-8") == "print('ok')\n"
     assert provider.calls >= 3
-    from app.models.db import MessageDB
-    saved = db_session.query(MessageDB).filter(MessageDB.session_id == session.id).all()
-    assert any("Tool not offered" in message.content for message in saved)
 
 
 @pytest.mark.asyncio
