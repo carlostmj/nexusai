@@ -15,35 +15,6 @@ import httpx
 from app.config import settings
 
 
-MODEL_CAPABILITIES: list[tuple[str, str, bool, bool]] = [
-    ("minicpm5-1b", "1B · Raciocínio", True, False),
-    ("llama-3.2-1b-instruct", "1B · Ultra Rápido", False, False),
-    ("gemma-3-1b-it", "1B · Rápido", False, False),
-    ("allam-7b-instruct-preview", "7B · Árabe e Inglês", False, False),
-    ("holo1.5-3b", "3B · Visão e OCR", False, True),
-    ("qwen2.5-coder-3b-instruct-abliterated", "3B · Código", False, False),
-    ("phi-4-mini-instruct", "3.8B · Lógica e Código", False, False),
-    ("gemma-3-4b-it", "4B · Português Natural", False, False),
-    ("huihui-qwen3-4b-instruct-2507-abliterated", "4B · Sem restrições", True, False),
-    ("qwen3-4b-instruct-2507", "4B · Equilibrado", True, False),
-    ("qwen3.5-4b", "4B · Multimodal", True, True),
-]
-
-MODEL_PROFILES: dict[str, dict[str, Any]] = {
-    "minicpm5-1b": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.5, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.15, "native_tools": True},
-    "llama-3.2-1b-instruct": {"context_window": 65536, "max_output_tokens": 4096, "temperature": 0.4, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.15, "native_tools": False},
-    "gemma-3-1b-it": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.3, "top_p": 0.95, "top_k": 64, "repetition_penalty": 1.15, "native_tools": False},
-    "allam-7b-instruct-preview": {"context_window": 4096, "max_output_tokens": 2048, "temperature": 0.5, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.1, "native_tools": False},
-    "holo1.5-3b": {"context_window": 16384, "max_output_tokens": 4096, "temperature": 0.2, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.15, "native_tools": False},
-    "qwen2.5-coder-3b-instruct-abliterated": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.2, "top_p": 0.85, "top_k": 40, "repetition_penalty": 1.15, "native_tools": True},
-    "phi-4-mini-instruct": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.25, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.12, "native_tools": True},
-    "gemma-3-4b-it": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.35, "top_p": 0.95, "top_k": 64, "repetition_penalty": 1.12, "native_tools": False},
-    "huihui-qwen3-4b-instruct-2507-abliterated": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.6, "top_p": 0.95, "top_k": 20, "repetition_penalty": 1.12, "native_tools": True},
-    "qwen3-4b-instruct-2507": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.6, "top_p": 0.95, "top_k": 20, "repetition_penalty": 1.12, "native_tools": True},
-    "qwen3.5-4b": {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.6, "top_p": 0.95, "top_k": 20, "repetition_penalty": 1.1, "native_tools": True},
-}
-
-
 def _model_profiles_path() -> Path:
     p = settings.data_dir / "model_profiles.json"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -68,30 +39,20 @@ def _infer_model_metadata(stem: str) -> tuple[str, str, bool, bool, dict[str, An
     except Exception:
         pass
 
-    for key, sub, thinking, vision in MODEL_CAPABILITIES:
-        if key in low:
-            prof = dict(MODEL_PROFILES.get(key, {}))
-            return _default_model_title(stem), sub, thinking, (vision or has_mmproj), prof
-
     is_think = any(k in low for k in ("qwen3", "deepseek-r1", "minicpm", "think", "reason"))
     is_vision = has_mmproj or any(k in low for k in ("vl", "llava", "vision", "minicpmv", "holo"))
 
-    if "gemma" in low:
-        prof = {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.35, "top_p": 0.95, "top_k": 64, "repetition_penalty": 1.12, "native_tools": False}
-        role_lbl = "Português Natural"
-    elif "phi-4" in low or "phi4" in low:
-        prof = {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.25, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.12, "native_tools": True}
-        role_lbl = "Lógica e Código"
-    elif "coder" in low:
-        prof = {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.2, "top_p": 0.85, "top_k": 40, "repetition_penalty": 1.15, "native_tools": True}
-        role_lbl = "Código"
-    elif "abliterated" in low or "uncensored" in low:
-        prof = {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.6, "top_p": 0.95, "top_k": 20, "repetition_penalty": 1.12, "native_tools": True}
-        role_lbl = "Sem restrições"
-    else:
-        prof = {"context_window": 32768, "max_output_tokens": 4096, "temperature": 0.5, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.12, "native_tools": "llama-3.2-1b" not in low}
-        role_lbl = "Visão e OCR" if is_vision else ("Raciocínio" if is_think else "GGUF")
-
+    is_code = any(k in low for k in ("coder", "coding", "code"))
+    role_lbl = "Visao" if is_vision else ("Codigo" if is_code else ("Raciocinio" if is_think else "Chat"))
+    prof = {
+        "context_window": settings.default_context_window,
+        "max_output_tokens": 4096,
+        "temperature": 0.5,
+        "top_p": 0.9,
+        "top_k": 40,
+        "repetition_penalty": 1.1,
+        "native_tools": any(k in low for k in ("coder", "coding", "tool", "function")),
+    }
     return _default_model_title(stem), f"{size_tag} · {role_lbl}", is_think, is_vision, prof
 
 
@@ -450,6 +411,8 @@ class LlamaProcessManager:
         self._proc: subprocess.Popen[bytes] | None = None
         self._active_file: str | None = None
         self._switching: bool = False
+        self._startup_lock = asyncio.Lock()
+        self._router_max_models: int | None = None
 
     def list_local_gguf(self) -> list[dict[str, Any]]:
         models_dir = settings.llama_models_dir
@@ -481,6 +444,10 @@ class LlamaProcessManager:
             "managed_running": running,
             "active_file": self._active_file if running else None,
             "switching": self._switching,
+            "mode": "router",
+            "max_loaded_models": self._router_max_models,
+            "memory_margin_mb": max(0, int(settings.llama_router_memory_margin_mb)),
+            "idle_sleep_seconds": max(0, int(settings.llama_keep_alive_seconds)),
             "bin_exists": settings.llama_bin_path.exists(),
         }
 
@@ -503,7 +470,7 @@ class LlamaProcessManager:
     async def _server_model_ids(self) -> list[str]:
         """Inspect an existing endpoint without assuming ownership of its process."""
         try:
-            async with httpx.AsyncClient(timeout=1.0) as client:
+            async with httpx.AsyncClient(timeout=2.0) as client:
                 health = await client.get(f"http://127.0.0.1:{settings.llama_port}/health")
                 if health.status_code != 200 or health.json().get("status") != "ok":
                     return []
@@ -518,94 +485,181 @@ class LlamaProcessManager:
         except Exception:
             return []
 
+    async def _router_catalog(self, *, reload: bool = False) -> tuple[bool, list[dict[str, Any]]]:
+        """Read router inventory; a single-model llama-server does not expose this API."""
+        url = f"http://127.0.0.1:{settings.llama_port}/models"
+        if reload:
+            url += "?reload=1"
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.get(url)
+            if response.status_code != 200:
+                return False, []
+            body = response.json()
+            data = body.get("data")
+            if not isinstance(data, list):
+                return False, []
+            return True, [row for row in data if isinstance(row, dict)]
+        except Exception:
+            return False, []
+
+    def _router_model_limit(self) -> int:
+        configured = settings.llama_router_max_models
+        if configured is not None and int(configured) > 0:
+            return max(1, min(8, int(configured)))
+        if self._router_max_models is not None:
+            return self._router_max_models
+        from app.providers.hardware import detect_hardware
+
+        vram_mb = int(detect_hardware().get("vram_total_mb") or 0)
+        if vram_mb >= 16000:
+            limit = 4
+        elif vram_mb >= 10000:
+            limit = 3
+        elif vram_mb >= 6000:
+            limit = 2
+        else:
+            limit = 1
+        self._router_max_models = limit
+        return limit
+
+    def _write_router_preset(self) -> Path:
+        """Generate llama.cpp presets from the GGUF inventory and saved per-model profiles."""
+        path = settings.llama_router_preset_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["version = 1", "", "[*]", "fit = on", "parallel = 1", ""]
+        for item in self.list_local_gguf():
+            model_path = (settings.llama_models_dir / item["filename"]).resolve()
+            if not model_path.is_file():
+                continue
+            stem = model_path.stem.replace("[", "_").replace("]", "_").replace("\r", "_").replace("\n", "_")
+            profile = item.get("profile") or {}
+            context = max(2048, min(int(profile.get("context_window") or settings.default_context_window), 131072))
+            lines.extend([
+                f"[{stem}]",
+                f"model = {model_path.as_posix()}",
+                f"alias = {stem}",
+                f"ctx-size = {context}",
+                f"n-gpu-layers = {profile.get('n_gpu_layers') or 'all'}",
+                f"batch-size = {int(profile.get('batch_size') or 512)}",
+                f"ubatch-size = {int(profile.get('ubatch_size') or 256)}",
+                f"threads = {int(profile.get('threads') or 8)}",
+                f"flash-attn = {'on' if profile.get('flash_attn', True) else 'off'}",
+                f"cache-type-v = {profile.get('cache_type_v') or 'q8_0'}",
+            ])
+            prefix = stem.split(".")[0].split("-Q")[0].lower()
+            mmproj = next(
+                (candidate for candidate in settings.llama_models_dir.glob("*mmproj*.gguf")
+                 if prefix in candidate.name.lower()),
+                None,
+            )
+            if mmproj:
+                lines.append(f"mmproj = {mmproj.resolve().as_posix()}")
+            lines.append("")
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
+
+    async def ensure_router_running(self) -> bool:
+        """Start router mode when the local endpoint is free; never kill a foreign process."""
+        async with self._startup_lock:
+            if self._proc is not None and self._proc.poll() is None:
+                is_router, _ = await self._router_catalog()
+                if is_router:
+                    return True
+                raise RuntimeError("O servidor local gerenciado está ativo, mas ainda não expõe o catálogo roteador.")
+
+            is_router, _ = await self._router_catalog()
+            if is_router:
+                return False
+            if await self._server_model_ids():
+                return False
+            if not settings.llama_bin_path.is_file():
+                raise FileNotFoundError(f"llama-server.exe não encontrado em {settings.llama_bin_path}")
+
+            preset = self._write_router_preset()
+            limit = self._router_model_limit()
+            self._switching = True
+            command = [
+                str(settings.llama_bin_path),
+                "--models-preset", str(preset),
+                "--models-max", str(limit),
+                "--models-memory-margin", str(max(0, int(settings.llama_router_memory_margin_mb))),
+                "--sleep-idle-seconds", str(max(0, int(settings.llama_keep_alive_seconds))),
+                "--host", "127.0.0.1",
+                "--port", str(settings.llama_port),
+                "--metrics",
+                "--no-webui",
+            ]
+            try:
+                self._proc = subprocess.Popen(
+                    command,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                base = f"http://127.0.0.1:{settings.llama_port}"
+                async with httpx.AsyncClient(timeout=2.0) as client:
+                    for _ in range(max(1, settings.llama_model_start_timeout_seconds)):
+                        if self._proc.poll() is not None:
+                            raise RuntimeError("llama-server router encerrou durante a inicialização.")
+                        try:
+                            response = await client.get(f"{base}/health")
+                            if response.status_code == 200 and response.json().get("status") == "ok":
+                                is_router, _ = await self._router_catalog(reload=True)
+                                if is_router:
+                                    self._router_max_models = limit
+                                    return True
+                        except Exception:
+                            pass
+                        await asyncio.sleep(1.0)
+                raise TimeoutError("Tempo limite ao iniciar o roteador local de modelos.")
+            except Exception:
+                self.stop()
+                raise
+            finally:
+                self._switching = False
+
     async def switch_model(self, filename: str, provider_cfg: Any = None) -> dict[str, Any]:
-        # Aceita tanto nome com .gguf quanto alias (sem .gguf)
+        """Ask the llama.cpp router to load a model without restarting other model instances."""
         target_name = filename if filename.endswith(".gguf") else f"{filename}.gguf"
         model_path = (settings.llama_models_dir / target_name).resolve()
         if not model_path.is_file() or settings.llama_models_dir.resolve() not in model_path.parents:
             raise FileNotFoundError(f"Modelo não encontrado: {filename}")
-        if not settings.llama_bin_path.is_file():
-            raise FileNotFoundError(f"llama-server.exe não encontrado em {settings.llama_bin_path}")
 
-        extra = getattr(provider_cfg, "extra_params", {}) or {}
-        ctx_size = str(getattr(provider_cfg, "context_window", None) or settings.default_context_window)
-        ngl = str(extra.get("n_gpu_layers", "all"))
-        batch = str(extra.get("batch_size", 2048))
-        ubatch = str(extra.get("ubatch_size", 512))
-        threads = str(extra.get("threads", 16))
-        flash = "on" if extra.get("flash_attn", True) else "off"
-        cache_v = str(extra.get("cache_type_v", "q8_0"))
+        is_router = await self.ensure_router_running()
+        is_router, models = await self._router_catalog(reload=True)
+        if not is_router:
+            external_ids = await self._server_model_ids()
+            if model_path.stem in external_ids:
+                self._active_file = model_path.name
+                return {"ok": True, "filename": model_path.name, "alias": model_path.stem, "managed": False}
+            raise RuntimeError(
+                "Um llama-server em modo de modelo único ocupa a porta local. "
+                "Encerre-o uma vez para o Nexus iniciar o roteador e gerenciar o catálogo completo."
+            )
 
-        managed_running = self._proc is not None and self._proc.poll() is None
-        if not managed_running:
-            external_models = await self._server_model_ids()
-            if external_models:
-                if model_path.stem in external_models:
-                    self._active_file = model_path.name
-                    return {"ok": True, "filename": model_path.name, "alias": model_path.stem, "managed": False}
-                raise RuntimeError(
-                    "An unmanaged llama-server already occupies port "
-                    f"{settings.llama_port} with model(s): {', '.join(external_models)}. "
-                    "Stop or switch that server manually before selecting another model."
-                )
+        available = {str(row.get("id") or "") for row in models}
+        if model_path.stem not in available and is_router:
+            self._write_router_preset()
+            _, models = await self._router_catalog(reload=True)
+            available = {str(row.get("id") or "") for row in models}
+        if model_path.stem not in available:
+            raise FileNotFoundError(f"O roteador llama.cpp não encontrou o modelo no catálogo: {model_path.name}")
 
         self._switching = True
         try:
-            await asyncio.to_thread(self.stop)
-            await asyncio.sleep(0.5)
-
-            cmd = [
-                str(settings.llama_bin_path),
-                "--model", str(model_path),
-                "--host", "127.0.0.1",
-                "--port", str(settings.llama_port),
-                "--alias", model_path.stem,
-                "--n-gpu-layers", ngl,
-                "--ctx-size", ctx_size,
-                "--parallel", "1",
-                "--batch-size", batch,
-                "--ubatch-size", ubatch,
-                "--threads", threads,
-                "--threads-batch", threads,
-                "--flash-attn", flash,
-                "--cache-type-v", cache_v,
-                "--prio", "1",
-                "--metrics",
-                "--no-webui",
-            ]
-            # Procura arquivo mmproj correspondente na pasta models para modelos de visão
-            prefix = model_path.stem.split(".")[0].split("-Q")[0].lower()
-            for cand in settings.llama_models_dir.glob("*mmproj*.gguf"):
-                if prefix in cand.name.lower():
-                    cmd.extend(["--mmproj", str(cand)])
-                    break
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            self._proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=creationflags,
-            )
+            timeout = max(60, int(getattr(provider_cfg, "timeout", 120)))
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    f"http://127.0.0.1:{settings.llama_port}/models/load",
+                    json={"model": model_path.stem},
+                )
+            if response.status_code >= 400:
+                raise RuntimeError(f"Não foi possível carregar {model_path.name}: {response.text[:500]}")
+            payload = response.json()
+            if payload.get("success") is False:
+                raise RuntimeError(f"Não foi possível carregar {model_path.name}: {payload}")
             self._active_file = model_path.name
-
-            # Aguarda /health responder ok
-            base = f"http://127.0.0.1:{settings.llama_port}"
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                startup_timeout = max(1, settings.llama_model_start_timeout_seconds)
-                for _ in range(startup_timeout):
-                    if self._proc.poll() is not None:
-                        raise RuntimeError("llama-server encerrou inesperadamente ao carregar o modelo.")
-                    try:
-                        r = await client.get(f"{base}/health")
-                        if r.status_code == 200 and r.json().get("status") == "ok":
-                            mr = await client.get(f"{base}/v1/models")
-                            ids = [m.get("id", "") for m in (mr.json().get("data") or [])] if mr.status_code == 200 else []
-                            if not ids or model_path.stem in ids:
-                                return {"ok": True, "filename": model_path.name, "alias": model_path.stem}
-                    except Exception:
-                        pass
-                    await asyncio.sleep(1.0)
-
-            raise TimeoutError("Tempo limite ao aguardar llama-server ficar pronto.")
+            return {"ok": True, "filename": model_path.name, "alias": model_path.stem, "managed": self._proc is not None}
         finally:
             self._switching = False

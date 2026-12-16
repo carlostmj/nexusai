@@ -148,10 +148,20 @@ async def discover_models(req: DiscoverModelsReq, db: Session = Depends(get_db))
         raise HTTPException(status_code=404, detail="Provedor não encontrado")
     cfg = configs[req.provider_id]
     if cfg.provider_type == ProviderType.LLAMA_CPP:
+        manager = container.llama_manager
+        models = manager.list_local_gguf()
+        is_router, router_models = await manager._router_catalog()
+        by_id = {str(item.get("id") or ""): item for item in router_models} if is_router else {}
+        for model in models:
+            runtime = by_id.get(model["alias"], {})
+            model_status = runtime.get("status") or {}
+            model["loaded"] = (model_status.get("value") if isinstance(model_status, dict) else model_status) == "loaded"
+            model["active"] = cfg.model_id in (model["alias"], model["filename"].removesuffix(".gguf"))
+            model["runtime_memory"] = runtime.get("memory")
         return {
             "provider_id": req.provider_id,
-            "status": container.llama_manager.status(),
-            "models": container.llama_manager.list_local_gguf(),
+            "status": manager.status(),
+            "models": models,
         }
     client = build_provider_client(cfg)
     meta_fn = getattr(client, "list_models_metadata", None)

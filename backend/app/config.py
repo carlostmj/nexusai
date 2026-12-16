@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     default_llm_model: str = "Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M"
     default_context_window: int = 32768
     llama_model_start_timeout_seconds: int = 600
+    llama_keep_alive_seconds: int = 300
+    llama_router_max_models: int | None = None
+    llama_router_memory_margin_mb: int = 1024
 
     agent_max_iterations: int = 60
     agent_max_tool_calls: int = 120
@@ -78,6 +81,10 @@ class Settings(BaseSettings):
     @property
     def llama_models_dir(self) -> Path:
         return self.model_category_dir("language")
+
+    @property
+    def llama_router_preset_path(self) -> Path:
+        return NEXUS_HOME / "runtime" / "llama-models.ini"
 
     @property
     def sd_engine_dir(self) -> Path:

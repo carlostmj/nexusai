@@ -7,6 +7,7 @@ Esta pasta reúne guias para usar o NexusAI, entender suas partes e desenvolver 
 1. [Primeiros passos](usuario/00-primeiros-passos.md): instalação, inicialização e primeira conversa.
 2. [Chat, modelos e visão](usuario/01-chat-modelos-visao.md): provedores, seleção de modelos, raciocínio e envio de imagens.
 3. [Engines e mídia](usuario/02-engines-e-midia.md): imagens, voz, transcrição, vídeo e 3D.
+4. [Gerenciamento de modelos locais](usuario/09-gerenciamento-modelos-locais.md): catálogo dinâmico, fila, troca e tempo de permanência na memória.
 
 ## Guias de uso
 

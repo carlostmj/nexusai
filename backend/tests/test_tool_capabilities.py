@@ -83,31 +83,31 @@ async def test_local_llama_provider_resumes_after_media_engine_releases_resource
     calls = []
 
     class Manager:
-        @staticmethod
-        def status():
-            return {"managed_running": False, "switching": False}
+        async def ensure_router_running(self):
+            calls.append("router")
+            return True
 
-        async def switch_model(self, model_id, *, provider_cfg):
-            calls.append((model_id, provider_cfg.id))
+        async def _router_catalog(self):
+            return True, []
 
     fake_container = SimpleNamespace(
         resource_manager=SimpleNamespace(active_engine=None),
         llama_manager=Manager(),
     )
 
-    async def offline():
-        return ProviderStatus.OFFLINE, {"error": "server stopped by media resource manager"}
+    async def online():
+        return ProviderStatus.ONLINE, {"status": "ok"}
 
     async def local_stream(self, messages, tools=None, reasoning_effort=None):
         yield {"content": "resumed", "done": True}
 
     monkeypatch.setattr("app.container.container", fake_container)
-    monkeypatch.setattr(provider, "healthcheck", offline)
+    monkeypatch.setattr(provider, "healthcheck", online)
     monkeypatch.setattr(OpenAICompatProvider, "chat_stream", local_stream)
 
     events = [event async for event in provider.chat_stream([])]
 
-    assert calls == [(config.model_id, "llama_cpp_local")]
+    assert calls == ["router"]
     assert events == [{"content": "resumed", "done": True}]
 
 
@@ -126,7 +126,8 @@ async def test_local_llama_provider_does_not_start_a_remote_endpoint(monkeypatch
         raise AssertionError("Remote endpoint should not be auto-started")
 
     monkeypatch.setattr(provider, "healthcheck", unexpected_healthcheck)
-    await provider._ensure_managed_server()
+    async with provider._model_session():
+        pass
 import pytest
 
 

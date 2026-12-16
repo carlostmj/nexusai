@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -34,46 +35,44 @@ class LlamaCppProvider(OpenAICompatProvider):
             pass
         return False
 
-    async def _ensure_managed_server(self) -> None:
-        """Resume Nexus-managed llama.cpp after a media engine released the GPU."""
+    @asynccontextmanager
+    async def _model_session(self):
+        """Queue local requests and lazily load their selected GGUF model."""
         host = (urlsplit(self.base).hostname or "").lower()
         if host not in {"127.0.0.1", "localhost", "::1"}:
-            return
-        status, _ = await self.healthcheck()
-        if status == ProviderStatus.ONLINE:
-            return
-        if self.config.id != "llama_cpp_local":
+            yield
             return
 
         from app.container import container
 
-        # Another local engine may still own the GPU. Wait for its normal release
-        # instead of starting llama.cpp in parallel and causing VRAM contention.
+        manager = container.llama_manager
         deadline = time.monotonic() + max(1, int(self.config.timeout or 120))
         while container.resource_manager.active_engine is not None:
             if time.monotonic() >= deadline:
-                raise TimeoutError("O modelo local aguarda a libera\u00e7\u00e3o do engine de m\u00eddia.")
+                raise TimeoutError("O modelo local aguarda a liberação do engine de mídia.")
             await asyncio.sleep(0.5)
 
-        manager = container.llama_manager
-        manager_state = manager.status()
-        if manager_state.get("managed_running") or manager_state.get("switching"):
-            while time.monotonic() < deadline:
-                status, _ = await self.healthcheck()
-                if status == ProviderStatus.ONLINE:
-                    return
-                await asyncio.sleep(0.5)
-            raise TimeoutError("Tempo limite aguardando llama.cpp voltar ao estado online.")
-
-        await manager.switch_model(self.config.model_id, provider_cfg=self.config)
+        await manager.ensure_router_running()
+        is_router, _ = await manager._router_catalog()
+        if not is_router:
+            loaded_ids = await manager._server_model_ids()
+            if loaded_ids and self.config.model_id not in loaded_ids:
+                raise RuntimeError(
+                    "O llama-server local ainda está no modo de modelo único e carregou outro modelo. "
+                    "Encerre-o para o Nexus iniciar o roteador de modelos."
+                )
+        status, details = await self.healthcheck()
+        if status != ProviderStatus.ONLINE:
+            raise ConnectionError(f"O servidor local llama.cpp não respondeu: {details}")
+        yield
 
     async def chat_complete(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        await self._ensure_managed_server()
-        return await super().chat_complete(messages, tools)
+        async with self._model_session():
+            return await super().chat_complete(messages, tools)
 
     async def chat_stream(
         self,
@@ -81,9 +80,9 @@ class LlamaCppProvider(OpenAICompatProvider):
         tools: list[dict[str, Any]] | None = None,
         reasoning_effort: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        await self._ensure_managed_server()
-        async for event in super().chat_stream(messages, tools, reasoning_effort):
-            yield event
+        async with self._model_session():
+            async for event in super().chat_stream(messages, tools, reasoning_effort):
+                yield event
 
     def _build_payload(self, messages, tools, stream, strict_roles=None):
         payload = super()._build_payload(messages, tools, stream, strict_roles=strict_roles)
