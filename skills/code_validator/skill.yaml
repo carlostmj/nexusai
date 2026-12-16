@@ -1,6 +1,6 @@
 id: code_validator
-name: Validação de código
-description: Reprodução de falhas, testes focados e verificação de regressões.
+name: "Code Validation"
+description: "Failure reproduction, focused tests, and regression checks."
 category: engineering
 version: "2.1.0"
 priority: 85

@@ -1,6 +1,6 @@
 id: windows_software
-name: Aplicativos e recursos do Windows
-description: Localiza, baixa, instala e verifica programas via WinGet e gerencia a ativação do Hyper-V.
+name: "Windows Software and Features"
+description: "Find, download, install, and verify software with WinGet and manage Hyper-V."
 category: system
 version: "1.0.0"
 priority: 95

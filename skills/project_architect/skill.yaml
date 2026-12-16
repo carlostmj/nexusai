@@ -1,6 +1,6 @@
 id: project_architect
-name: Arquitetura de projetos
-description: Mapeamento de módulos, dependências, pontos de entrada e revisão de arquitetura.
+name: "Project Architecture"
+description: "Mapping modules, dependencies, entry points, and architectural review."
 category: engineering
 version: "2.0.0"
 priority: 78

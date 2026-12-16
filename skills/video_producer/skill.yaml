@@ -1,6 +1,6 @@
 id: video_producer
-name: Video Producer
-description: Produção de vídeos (.mp4) a partir de texto ou imagem.
+name: "Video Production"
+description: "Creation of videos (.mp4) from text or images."
 category: media
 version: "1.0.0"
 priority: 80

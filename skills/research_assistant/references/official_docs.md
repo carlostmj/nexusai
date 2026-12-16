@@ -10,4 +10,4 @@ Checked 2026-12-16. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Pesquise fatos instaveis, desconhecidos ou quando solicitado. Prefira fontes primarias; confira data/versao e cite URL direta. Relate divergencias e ausencia de evidencia.
+Research changing or unknown facts, or when requested. Prefer primary sources; check dates/versions and cite direct URLs. Report disagreements and missing evidence.

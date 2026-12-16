@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Use semantic search somente se indice e ferramenta estiverem disponiveis. Combine busca lexical para nomes, IDs e codigo literal. Confira modelo, dimensao, chunking, metadados e relevancia com exemplos.
+Use semantic search only when its index and tool are available. Combine it with lexical search for exact names, IDs, and code. Check the model, dimensions, chunking, metadata, and relevance using examples.

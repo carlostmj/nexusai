@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Consulte motor/modelo, parametros, memoria e progresso reais. Ajuste resolucao/steps ao hardware e timeout suportado. Nunca invente percentual; confirme arquivo e link final.
+Check the actual engine/model, parameters, memory, and progress. Adjust resolution/steps to the hardware and supported timeout. Never invent a percentage; verify the output file and final link.

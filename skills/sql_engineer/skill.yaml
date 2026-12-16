@@ -1,6 +1,6 @@
 id: sql_engineer
-name: SQL e modelagem de dados
-description: Esquemas, consultas, índices, migrações e integridade de dados.
+name: "SQL and Data Modeling"
+description: "Schemas, queries, indexes, migrations, and data integrity."
 category: data
 version: "2.0.0"
 priority: 78

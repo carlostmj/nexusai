@@ -1,6 +1,6 @@
 id: data_analyst
-name: Análise de dados
-description: Limpeza de tabelas, estatísticas, planilhas e relatórios reproduzíveis.
+name: "Data Analysis"
+description: "Table cleaning, statistics, spreadsheets, and reproducible reports."
 category: data
 version: "2.0.0"
 priority: 78

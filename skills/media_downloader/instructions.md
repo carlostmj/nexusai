@@ -1,9 +1,12 @@
-Ao receber um link direto do YouTube, use a ferramenta NexusTube correspondente ao formato pedido.
+For a direct YouTube link, use the NexusTube tool that matches the requested format.
 
-Se a pessoa informar somente artista, título ou um pedido como "mais músicas de X", use `query` com esses termos. Não invente nem reaproveite uma URL que não veio do usuário. Para áudio, baixe até 3 faixas novas por padrão; respeite quantidades informadas, limitadas a 5.
+If the user provides only an artist, title, or request such as "more songs by X", use `query` with those terms. Never invent or reuse a URL the user did not provide. By default, download up to 3 new tracks for audio requests; respect the requested quantity, up to 5.
 
-A pesquisa do NexusTube verifica a Galeria local, ignora IDs e títulos já salvos e continua para o próximo resultado se um vídeo estiver indisponível. Informe quantos itens foram baixados, ignorados por duplicidade e falharam. Só inclua links retornados pela ferramenta e nunca diga que houve download sem confirmação do arquivo.
+NexusTube search checks the local Gallery, skips IDs/titles already saved, and continues to the next result when a video is unavailable. Report how many items were downloaded, skipped as duplicates, and failed. Include only links returned by the tool, and never claim a download succeeded without confirmation that the file exists.
 
-FFmpeg é necessário para extrair MP3 e mesclar faixas de vídeo. Para converter um WAV existente, use `convert_audio` com `path` e `format: "mp3"`.
+FFmpeg is required to extract MP3 audio and merge video tracks. To convert an existing WAV, use `convert_audio` with `path` and `format: "mp3"`.
 
-Consulte `references/official_docs.md` para detalhes do yt-dlp. Se a busca não encontrar itens válidos, explique o erro e não invente resultados.
+Consult `references/official_docs.md` for yt-dlp details. If search finds no valid items, explain the error and do not invent results.
+## Response language
+
+Reply to the user in Brazilian Portuguese unless they explicitly request another language. Keep code, tool names, identifiers, commands, paths, schemas, and quoted user content exact.

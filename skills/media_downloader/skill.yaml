@@ -1,7 +1,6 @@
 id: media_downloader
-name: Download & Conversão de Mídia
-description: Baixa videos do YouTube em MP4 ou audio em MP3 pelo plugin NexusTube;
-  converte audio WAV para MP3.
+name: "Media Download and Conversion"
+description: "Download YouTube videos as MP4 or audio as MP3 with NexusTube; convert WAV audio to MP3."
 category: media
 version: 2.1.0
 priority: 88

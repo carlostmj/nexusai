@@ -1,6 +1,6 @@
 id: research_assistant
-name: Pesquisa e fontes
-description: Pesquisa na internet, documentação e síntese baseada em evidências.
+name: "Research and Sources"
+description: "Web research, documentation, and evidence-based synthesis."
 category: research
 version: "2.0.0"
 priority: 70

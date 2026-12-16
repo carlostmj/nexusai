@@ -12,6 +12,4 @@ Checked 2026-12-16. Confirm tool and Android-version compatibility before applyi
 
 ## Practical use
 
-Registre hash, tamanho, origem e versao. Comece por metadados e analise estatica; execute somente em ambiente isolado/autorizado. Separe observacoes de hipoteses.
-
-APK Analyzer inspeciona recursos e classes DEX; `apksigner` assina e verifica APKs. Qualquer alteração após assinar invalida a assinatura. Apktool documenta decodificação/reconstrução, mas algumas combinações de recursos e pacotes podem não ser recompiláveis.
+Record hash, size, origin, and version. Start with metadata and static analysis; execute only in an isolated/authorized environment. Separate observations from hypotheses. APK Analyzer inspects resources and DEX; `apksigner` signs/verifies APKs. Any post-signing change invalidates the signature. Apktool supports decoding/rebuilding, but some package/resource combinations cannot be rebuilt.

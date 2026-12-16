@@ -1,6 +1,6 @@
 id: audio_fx_vad
-name: Áudio FX & Detecção de Voz (VAD)
-description: Aplica efeitos de áudio (redução de ruído, normalização, corte de silêncio via Silero VAD, eco/reverb, rádio, grave, agudo, pitch, velocidade) e analisa trechos de voz.
+name: "Audio Effects and Speech Detection (VAD)"
+description: "Audio effects and Silero VAD speech-segment analysis."
 category: media
 version: "2.0.0"
 priority: 80

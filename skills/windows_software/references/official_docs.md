@@ -8,4 +8,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Confirme produto/ID, arquitetura, escopo e versao antes de instalar. Diferencie download de instalacao e valide depois. Para Hyper-V confira edicao, virtualizacao e reboot pendente.
+Confirm product/ID, architecture, scope, and version before installation. Distinguish download from installation and verify afterward. For Hyper-V, check edition, virtualization support, and pending restart status.

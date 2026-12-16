@@ -1,6 +1,6 @@
 id: audio_specialist
-name: Áudio e transcrição
-description: Narração, síntese de voz e transcrição de arquivos de áudio.
+name: "Audio and Transcription"
+description: "Narration, speech synthesis, and audio-file transcription."
 category: media
 version: "2.0.0"
 priority: 78

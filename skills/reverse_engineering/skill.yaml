@@ -1,6 +1,6 @@
 id: reverse_engineering
-name: Engenharia reversa de software
-description: Análise estática de código legado, APK/DEX e executáveis para reconstruir fluxos, regras e contratos.
+name: "Software Reverse Engineering"
+description: "Static analysis of legacy code, APK/DEX, and executables to reconstruct flows, rules, and contracts."
 category: engineering
 version: "2.0.0"
 priority: 88

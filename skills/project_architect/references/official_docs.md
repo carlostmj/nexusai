@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Separe fatos de hipoteses e siga um fluxo por entrada, modulos, persistencia e saida. Priorize por impacto e cite arquivos e verificacao reproduzivel.
+Separate facts from hypotheses and trace one flow through input, modules, persistence, and output. Prioritize by impact and cite files and reproducible checks.

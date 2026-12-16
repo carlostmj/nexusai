@@ -1,6 +1,6 @@
 id: laravel_project_engineer
-name: Laravel
-description: Rotas, modelos Eloquent, migrações, Blade e testes de aplicações Laravel.
+name: "Laravel Engineering"
+description: "Routes, Eloquent models, migrations, Blade, and Laravel application tests."
 category: backend
 version: "2.0.0"
 priority: 90

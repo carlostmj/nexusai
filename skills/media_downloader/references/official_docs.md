@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Confirme URL/consulta e formato. Use o contrato da ferramenta e valide arquivo, duracao e tamanho. Relate erros do extractor/conversao e nao alegue sucesso sem artefato.
+Confirm the URL/query and format. Follow the tool contract and verify the file, duration, and size. Report extractor/conversion errors and never claim success without an artifact.

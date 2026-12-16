@@ -1,6 +1,6 @@
 id: system_operator
-name: Windows e PowerShell
-description: Diagnóstico de recursos, processos, diretórios e automação no Windows.
+name: "Windows and PowerShell"
+description: "Windows resource, process, and directory diagnostics and automation."
 category: system
 version: "2.0.0"
 priority: 75

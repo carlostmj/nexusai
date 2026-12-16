@@ -6,4 +6,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Neste app, skill usa skills/<id>/skill.yaml + instructions.md (nao SKILL.md). Compare escopos, valide ferramentas reais e gatilhos; teste prompt positivo e negativo.
+In this app, a skill uses `skills/<id>/skill.yaml` plus `instructions.md` (not `SKILL.md`). Compare scopes, verify real tools and triggers, and test positive and negative prompts.

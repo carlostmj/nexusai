@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Consulte motores e parametros existentes antes de escolher voz/modelo. Nao presuma nomes, limites ou instalacao. Valide idioma, duracao, formato e artefato; sinalize trechos incertos de transcricao.
+Check available engines and parameters before choosing a voice/model. Do not assume names, limits, or installation state. Validate language, duration, format, and artifact; flag uncertain transcript segments.

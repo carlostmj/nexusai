@@ -1,6 +1,6 @@
 id: image_generator
-name: Geração de imagens
-description: Criação de imagens por texto com stable-diffusion.cpp.
+name: "Image Generation"
+description: "Text-to-image generation with stable-diffusion.cpp."
 category: media
 version: "2.0.0"
 priority: 78

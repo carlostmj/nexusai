@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Inspecione bytes e assinaturas sem executar o conteudo ou desserializar objetos inseguros. Limite recursos do parser, preserve o original e valide contagem, integridade e round-trip em destino novo.
+Inspect bytes and signatures without executing content or deserializing unsafe objects. Limit parser resources, preserve the original, and validate counts, integrity, and a round trip in a new destination.

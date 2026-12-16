@@ -1,6 +1,6 @@
 id: php_developer
-name: PHP e PDO
-description: Aplicações e scripts PHP, formulários, CRUD e acesso a dados com PDO.
+name: "PHP and PDO"
+description: "PHP applications and scripts, forms, CRUD, and PDO data access."
 category: backend
 version: "2.0.0"
 priority: 80

@@ -9,4 +9,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Confirme destino, PHP e Composer; nao sobrescreva projeto existente. Para mudancas, valide entrada, migracoes reversiveis e testes; nao exponha segredos do .env.
+Confirm the destination, PHP, and Composer; do not overwrite an existing project. For changes, validate inputs, reversible migrations, and tests; do not expose `.env` secrets.

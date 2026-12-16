@@ -1,6 +1,6 @@
 id: performance_engineer
-name: Desempenho e otimização
-description: Medição de latência, memória, consultas e gargalos de execução.
+name: "Performance Engineering"
+description: "Measurement of latency, memory, queries, and execution bottlenecks."
 category: engineering
 version: "2.0.0"
 priority: 78

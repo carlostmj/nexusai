@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Inspecione duracao, canais, sample rate e pico/clipping antes e depois. Preserve o original e valide o artefato. VAD depende do ruido e das caracteristicas do audio.
+Inspect duration, channels, sample rate, and peak/clipping before and after processing. Preserve the original and validate the output artifact. VAD results depend on noise and audio characteristics.

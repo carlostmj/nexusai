@@ -1,6 +1,6 @@
 id: web_ui_developer
-name: Interfaces web
-description: Interfaces responsivas, componentes e interações em HTML, React, CSS e TypeScript.
+name: "Web Interfaces"
+description: "Responsive interfaces, components, and interactions in HTML, React, CSS, and TypeScript."
 category: frontend
 version: "2.0.0"
 priority: 78

@@ -8,4 +8,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Monte uma matriz conforme risco: sintaxe/build, unidade, integracao/CLI/API e regressao. Registre comando, exit code e resultado; nao declare como aprovado o que nao executou.
+Build a risk-based matrix: syntax/build, unit, integration/CLI/API, and regression. Record the command, exit code, and result; never mark an unrun check as passing.

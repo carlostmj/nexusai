@@ -1,6 +1,6 @@
 id: python_developer
-name: Python • Desenvolvimento
-description: Implementação, depuração e refatoração de scripts, pacotes e serviços Python.
+name: "Python Development"
+description: "Runnable examples, debugging, project implementation, API-contract preservation, and validation."
 category: engineering
 version: "2.4.0"
 priority: 80

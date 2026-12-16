@@ -8,4 +8,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Confirme escopo/estado antes da acao; use paths literais, quoting seguro e saida limitada. Verifique resultado pos-comando e relate permissao, edicao/reinicio exigidos.
+Confirm scope/state before acting; use literal paths, safe quoting, and bounded output. Verify the post-command result and report permissions, required edits, or pending restarts.

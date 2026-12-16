@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Cheque resolucao, orientacao, contraste, idioma e recorte. Separe texto lido de interpretacao; preserve ordem e marque caracteres incertos sem completar por palpite.
+Check resolution, orientation, contrast, language, and crop. Separate recognized text from interpretation; preserve reading order and mark uncertain characters without guessing.

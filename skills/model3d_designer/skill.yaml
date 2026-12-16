@@ -1,6 +1,6 @@
 id: model3d_designer
-name: Modelagem 3D
-description: Geração de malhas a partir de descrições ou imagens de referência.
+name: "3D Modeling"
+description: "Mesh generation from descriptions or reference images."
 category: media
 version: "2.0.0"
 priority: 78

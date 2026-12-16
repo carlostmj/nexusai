@@ -8,4 +8,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Confirme dialeto/versao. Placeholders aceitam valores, nao nomes de coluna/ordem; use allowlist. Teste migracao/rollback em base descartavel e valide contagens/invariantes.
+Confirm dialect/version. Placeholders accept values, not column names or sort order; use an allowlist for identifiers. Test migrations/rollback against a disposable database and validate counts/invariants.

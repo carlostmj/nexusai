@@ -1,6 +1,6 @@
 id: file_formats
-name: Formatos de arquivo
-description: Identificação de estruturas de dados, leitura de arquivos legados e conversão entre formatos.
+name: "File Formats"
+description: "Data-structure identification, legacy-file inspection, and format conversion."
 category: data
 version: "2.0.0"
 priority: 78

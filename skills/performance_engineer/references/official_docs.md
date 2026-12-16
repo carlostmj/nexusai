@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Defina workload e baseline comparaveis, aqueca e repita medidas; reporte mediana, unidade e volume. Separe CPU, memoria, I/O, rede e espera. Valide equivalencia funcional.
+Define a comparable workload and baseline, warm up, and repeat measurements; report median, unit, and workload size. Separate CPU, memory, I/O, network, and waiting time. Validate functional equivalence.

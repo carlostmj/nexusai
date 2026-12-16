@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Confira capacidades do endpoint antes de prometer text-to-video. Diferencie duracao pedida da gerada; valide codec, dimensoes, duracao e reproducao do artefato.
+Check endpoint capabilities before promising text-to-video. Distinguish requested duration from actual duration; validate codec, dimensions, duration, and artifact playback.

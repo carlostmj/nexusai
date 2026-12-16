@@ -2,6 +2,8 @@
 
 Inventory: 25 skills under skills/<id>/skill.yaml and instructions.md. Official source links are stored per skill in references/official_docs.md. Links were checked on 2026-12-15; re-check version-sensitive details.
 
+Language convention: write skill instructions, metadata descriptions, and reference guidance in English. Keep Portuguese trigger phrases so the router recognizes Portuguese requests, and instruct every skill to answer the user in Brazilian Portuguese unless another language is requested. Preserve tool names, identifiers, commands, paths, schemas, and API enum values exactly.
+
 ## Cross-skill checklist
 
 - [x] Review scope and exercise one positive selection prompt per skill.

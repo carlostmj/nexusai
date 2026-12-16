@@ -8,4 +8,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Verifique desktop/mobile, teclado/foco, estados de loading/vazio/erro e semantica acessivel. Build nao prova interacao; reporte o que observou no navegador.
+Check desktop/mobile, keyboard/focus, loading/empty/error states, and accessible semantics. A successful build does not prove interactions work; report what you observed in the browser.

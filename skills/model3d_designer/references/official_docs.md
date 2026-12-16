@@ -8,4 +8,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Declare se o motor cria mesh, relevo de imagem ou apenas movimento de camera. Valide escala, orientacao, normais, faces, formato e abertura do export; nao prometa capacidade ausente.
+State whether the engine creates a mesh, image relief, or only camera motion. Validate scale, orientation, normals, faces, format, and whether the export is open; do not promise unsupported capabilities.

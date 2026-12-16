@@ -9,4 +9,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Use ambiente virtual e lockfile existentes. Em projeto novo, inclua execucao reproduzivel e testes. Valide caminho feliz, limites, falha externa e entry point; nao instale globalmente.
+Use existing virtual environments and lockfiles. Validate the happy path, boundaries, external failures, and entry point. Preserve requested public names and dependency limits; validate from the project root with the requested runner.

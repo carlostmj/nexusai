@@ -6,4 +6,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Registre origem, periodo, filtros, unidades, linhas excluidas e denominador. Compare totais antes/depois e valide uma amostra. Preserve o bruto e nao infira causalidade de correlacao.
+Record source, period, filters, units, excluded rows, and denominator. Compare totals before/after and validate a sample. Preserve raw data and do not infer causation from correlation.

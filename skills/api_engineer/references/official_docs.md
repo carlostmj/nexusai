@@ -8,4 +8,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Confira o contrato consumido pelo cliente: metodos, schemas, status e formato dos erros. Teste sucesso, entrada invalida, timeout/desconexao e serializacao. Repita apenas operacoes idempotentes.
+Check the client-facing contract: methods, schemas, statuses, and error format. Test success, invalid input, timeout/disconnection, and serialization. Retry only idempotent operations.

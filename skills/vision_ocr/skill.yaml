@@ -1,6 +1,6 @@
 id: vision_ocr
-name: Visão, OCR & Documentos
-description: Análise de imagens, prints, diagramas e extração de texto (OCR/VQA) com modelos multimodais locais (Qwen3.5-4B / Holo1.5-3B).
+name: "Vision, OCR, and Documents"
+description: "Image/document analysis and OCR/VQA with local multimodal models (Qwen3.5-4B / Holo1.5-3B)."
 category: vision
 version: "2.0.0"
 priority: 82

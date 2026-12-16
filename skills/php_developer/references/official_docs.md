@@ -8,4 +8,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Confira PHP, extensoes, autoload e convencoes. Parametrize valores PDO; use allowlist para identificadores dinamicos. Escape HTML e teste entrada invalida/ausente.
+Check PHP, extensions, autoloading, and conventions. Parameterize PDO values; use an allowlist for dynamic identifiers. Escape HTML and test invalid/missing input.

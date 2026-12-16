@@ -1,6 +1,6 @@
 id: skill_creator
-name: Criador de skills
-description: Criação de especialidades com instruções, gatilhos específicos e ferramentas disponíveis.
+name: "Skill Authoring"
+description: "Creation of specialties with instructions, specific triggers, and available tools."
 category: meta
 version: "2.0.0"
 priority: 85

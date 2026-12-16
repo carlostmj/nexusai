@@ -7,4 +7,4 @@ Checked 2026-12-15. Confirm project-version compatibility before applying exampl
 
 ## Practical use
 
-Confira raiz, status e diff; distinga staged, unstaged e untracked. Se nao houver repositorio, informe. Nao use reset, clean, checkout destrutivo ou rebase para descartar trabalho.
+Check the repository root, status, and diff; distinguish staged, unstaged, and untracked files. Do not use reset, clean, destructive checkout, or rebase to discard work.
