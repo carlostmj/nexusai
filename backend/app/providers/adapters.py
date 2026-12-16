@@ -9,18 +9,40 @@ from typing import Any
 from urllib.parse import urlsplit
 import httpx
 
+from app.config import settings
 from app.core.enums import ProviderStatus
 from app.providers.openai_compat import OpenAICompatProvider
 
 
 class LlamaCppProvider(OpenAICompatProvider):
+    async def _resolve_local_endpoint(self) -> bool:
+        """Use the Nexus-managed llama.cpp endpoint when a stale local URL is down."""
+        configured_host = (urlsplit(self.base).hostname or "").lower()
+        fallback = settings.default_llm_url.rstrip("/")
+        fallback_host = (urlsplit(fallback).hostname or "").lower()
+        loopback_hosts = {"127.0.0.1", "localhost", "::1"}
+        if configured_host not in loopback_hosts or fallback_host not in loopback_hosts or self.base == fallback:
+            return False
+
+        try:
+            async with httpx.AsyncClient(timeout=1.0) as client:
+                response = await client.get(f"{fallback}/health")
+            if response.status_code == 200 and response.json().get("status") == "ok":
+                self.base = fallback
+                return True
+        except Exception:
+            pass
+        return False
+
     async def _ensure_managed_server(self) -> None:
         """Resume Nexus-managed llama.cpp after a media engine released the GPU."""
         host = (urlsplit(self.base).hostname or "").lower()
-        if self.config.id != "llama_cpp_local" or host not in {"127.0.0.1", "localhost", "::1"}:
+        if host not in {"127.0.0.1", "localhost", "::1"}:
             return
         status, _ = await self.healthcheck()
         if status == ProviderStatus.ONLINE:
+            return
+        if self.config.id != "llama_cpp_local":
             return
 
         from app.container import container
@@ -75,23 +97,33 @@ class LlamaCppProvider(OpenAICompatProvider):
         return payload
 
     async def healthcheck(self) -> tuple[ProviderStatus, dict[str, Any]]:
-        try:
-            async with httpx.AsyncClient(timeout=1.0) as client:
-                h = await client.get(f"{self.base}/health")
-                if h.status_code != 200:
-                    return ProviderStatus.ERROR, {"status_code": h.status_code}
-                info = h.json()
-                if info.get("status") != "ok":
-                    return ProviderStatus.ERROR, info
-                try:
-                    props = await client.get(f"{self.base}/props")
-                    if props.status_code == 200:
-                        info["props"] = props.json()
-                except Exception:
-                    pass
-                return ProviderStatus.ONLINE, info
-        except Exception as exc:
-            return ProviderStatus.OFFLINE, {"error": str(exc)}
+        async def probe() -> tuple[ProviderStatus, dict[str, Any]]:
+            try:
+                async with httpx.AsyncClient(timeout=1.0) as client:
+                    health = await client.get(f"{self.base}/health")
+                    if health.status_code != 200:
+                        return ProviderStatus.ERROR, {"status_code": health.status_code}
+                    info = health.json()
+                    if info.get("status") != "ok":
+                        return ProviderStatus.ERROR, info
+                    try:
+                        props = await client.get(f"{self.base}/props")
+                        if props.status_code == 200:
+                            info["props"] = props.json()
+                    except Exception:
+                        pass
+                    return ProviderStatus.ONLINE, info
+            except Exception as exc:
+                return ProviderStatus.OFFLINE, {"error": str(exc)}
+
+        status, info = await probe()
+        if status == ProviderStatus.ONLINE or not await self._resolve_local_endpoint():
+            return status, info
+        return await probe()
+
+    async def list_models_metadata(self) -> dict[str, dict[str, Any]]:
+        await self.healthcheck()
+        return await super().list_models_metadata()
 
 
 class LMStudioProvider(OpenAICompatProvider):
