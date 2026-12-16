@@ -18,6 +18,7 @@ triggers:
   - "parquet"
   - "relatório de vendas"
 required_tools:
+  - analyze_csv
   - read_file
   - list_directory
   - execute_python

@@ -1828,6 +1828,14 @@ class AgentRuntime:
         ) and not attachments
         skill_prompt = " ".join([("narracao " if narration else "") + re.sub(r"\bplacas? de v[i\u00ed]deo\b", "GPU", user_message, flags=re.I), *(str(a.get("name", "")) for a in attachments or [])])
         active_skills = self.skill_registry.select_relevant(skill_prompt, manual_ids=manual_skills) if use_context else []
+        data_csv_analysis_required = bool(
+            any(Path(str(att.get("name") or "")).suffix.casefold() in {".csv", ".tsv"} for att in attachments or [])
+            and re.search(
+                r"\b(?:calcul\w*|soma|somar|total\w*|media|receita\w*|venda\w*|estatistic\w*|"
+                r"maior|menor|percent\w*|agrup\w*|compar\w*|average|sum|revenue|profit|highest|lowest)\b",
+                normalize(user_message),
+            )
+        )
         explicit_urls = self._extract_http_urls(user_message) if not self._web_disabled(user_message) else []
         if explicit_urls and use_context:
             active_skills = self.skill_registry.select_relevant(
@@ -1866,6 +1874,7 @@ class AgentRuntime:
             read_tools = {
                 "search_tools", "search_skills", "search_memories", "read_file", "list_directory",
                 "search_files", "web_search", "web_fetch", "get_datetime", "calculate", "list_skills",
+                "analyze_csv",
             }
 
             base_list = effective_tools if effective_tools is not None else all_enabled
@@ -1905,6 +1914,13 @@ class AgentRuntime:
         # Reasoning selection never changes output/context limits or the tool-loop budget.
         effort_instruction = "" if reasoning_effort else effort_map.get(thinking_effort, effort_map["medium"])
         effective_system = (custom_system_prompt.strip() + "\n\n" + effort_instruction) if custom_system_prompt else (self.context_builder.CORE_SYSTEM_PROMPT + "\n\n" + effort_instruction)
+        if data_csv_analysis_required:
+            effective_system += (
+                "\nO backend executa `analyze_csv` antes de liberar a resposta quando a pergunta pede cálculos em CSV. "
+                "Baseie os números somente no resultado da ferramenta. Ao comparar categorias, use `group_totals` "
+                "(soma de quantidade × preço por linha), e informe também o total da categoria vencedora; não confunda "
+                "o maior valor de uma linha com o total do produto."
+            )
         if required_calculation:
             effective_system += (
                 "\nConta aritmetica direta: use calculate para obter o resultado exato; nao estime nem altere a saida da ferramenta."
@@ -1970,6 +1986,8 @@ class AgentRuntime:
         # was silently unavailable even when explicitly enabled by a caller.
         if enabled_tools is not None:
             discovered_tools.update(enabled_tools)
+        if data_csv_analysis_required:
+            discovered_tools.add("analyze_csv")
         if required_calculation and (enabled_tools is None or "calculate" in enabled_tools):
             discovered_tools.add("calculate")
         if narration:
@@ -2019,6 +2037,7 @@ class AgentRuntime:
         db_msgs = [*existing_msgs, request_msg]
         exact_calculation_result: int | float | None = None
         forced_project_final_text: str | None = None
+        forced_csv_analysis_reply: str | None = None
         for iteration in range(max_iters):
             if iteration == max_iters - 1 or tool_calls_count >= max_tools:
                 force_final_answer = True
@@ -2207,6 +2226,9 @@ class AgentRuntime:
                     if forced_project_final_text is not None:
                         yield {"content": forced_project_final_text}
                         return
+                    if forced_csv_analysis_reply is not None:
+                        yield {"content": forced_csv_analysis_reply}
+                        return
                     if media_reply is not None:
                         yield {"content": media_reply}
                         return
@@ -2315,7 +2337,13 @@ class AgentRuntime:
                             marker.startswith(stripped_prefix) or stripped_prefix.startswith(marker)
                             for marker in possible_markers
                         )
-                        if not holding_fallback_candidate and not required_calculation and not hold_project_response:
+                        csv_preanalysis_pending = data_csv_analysis_required and not any(
+                            item.get("name") == "analyze_csv" and item.get("ok") for item in turn_tool_trace
+                        ) and not any(
+                            item.get("name") == "analyze_csv" and not item.get("ok") for item in turn_tool_trace
+                        )
+                        if (not holding_fallback_candidate and not required_calculation and not hold_project_response
+                                and not csv_preanalysis_pending):
                             emitted_text += delta_text
                             yield {
                                 "event": EventType.MESSAGE_UPDATED.value,
@@ -2868,6 +2896,23 @@ class AgentRuntime:
                     "data": {"delta": full_text, "iteration": iteration},
                 }
 
+            if data_csv_analysis_required and not tool_calls and not any(
+                item.get("name") == "analyze_csv" for item in turn_tool_trace
+            ):
+                csv_attachment = next((att for att in saved_attachments_meta
+                                      if Path(str(att.get("name") or "")).suffix.casefold() in {".csv", ".tsv"}
+                                      and att.get("path")), None)
+                if csv_attachment and "analyze_csv" in dynamic_tool_names:
+                    tool_calls = [{
+                        "id": f"call_runtime_analyze_csv_{iteration}",
+                        "type": "function",
+                        "function": {
+                            "name": "analyze_csv",
+                            "arguments": json.dumps({"path": csv_attachment["path"]}, ensure_ascii=False),
+                        },
+                    }]
+                    full_text = ""
+
             meta = {"timings": timings, "usage": usage, "context_stats": ctx_stats,
                     "skills": [s.name for s in active_skills]}
             if tool_calls:
@@ -3319,6 +3364,13 @@ class AgentRuntime:
                     media_reply = result.get("markdown") if result.get("artifact") else None
                     if not media_reply:
                         media_reply = "Falha ao gerar o arquivo. " + (exec_res.error or "Nenhum arquivo foi produzido.")
+                    force_final_answer = True
+                elif t_name == "analyze_csv" and not exec_res.ok:
+                    detail = str(exec_res.error or (exec_res.output or {}).get("error") or "erro desconhecido")[:300]
+                    forced_csv_analysis_reply = (
+                        "Não consegui validar os cálculos do CSV com a ferramenta local. "
+                        f"Não vou estimar os valores. Detalhe: {detail}"
+                    )
                     force_final_answer = True
                 turn_tool_trace.append(
                     {

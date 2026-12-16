@@ -179,6 +179,62 @@ async def test_tools_execution_and_security(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_analyze_csv_computes_row_wise_revenue_and_group_totals(tmp_path):
+    csv_path = tmp_path / "sales.csv"
+    csv_path.write_text(
+        "product,quarter,units,unit_price\n"
+        "Widget,Q1,10,15\nWidget,Q2,12,15\nGadget,Q1,5,24\n",
+        encoding="utf-8",
+    )
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path)
+
+    result = await ToolExecutor(registry).execute("analyze_csv", {"path": "sales.csv"})
+
+    assert result.ok is True
+    assert result.output["rows"] == 3
+    assert result.output["row_wise_revenue"] == {
+        "total": 450, "mean_per_valid_row": 150, "valid_rows": 3,
+        "skipped_rows": 0, "group_totals": {"Gadget": 120, "Widget": 330},
+    }
+
+
+@pytest.mark.asyncio
+async def test_analyze_csv_parses_bom_semicolon_and_brazilian_decimals(tmp_path):
+    csv_path = tmp_path / "sales.csv"
+    csv_path.write_text(
+        "\ufeffproduct;units;unit_price\nA;1;1.234,50\nB;2;2,00\n",
+        encoding="utf-8",
+    )
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path)
+
+    result = await ToolExecutor(registry).execute("analyze_csv", {
+        "path": "sales.csv", "quantity_column": "units",
+        "unit_price_column": "unit_price", "group_by": "product",
+    })
+
+    assert result.ok is True
+    assert result.output["row_wise_revenue"]["total"] == 1238.5
+    assert result.output["row_wise_revenue"]["group_totals"] == {"A": 1234.5, "B": 4}
+
+
+@pytest.mark.asyncio
+async def test_analyze_csv_rejects_missing_requested_columns(tmp_path):
+    (tmp_path / "sales.csv").write_text("units,unit_price\n1,10\n", encoding="utf-8")
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path)
+
+    result = await ToolExecutor(registry).execute("analyze_csv", {
+        "path": "sales.csv", "quantity_column": "quantity",
+        "unit_price_column": "unit_price",
+    })
+
+    assert result.ok is False
+    assert "devem corresponder" in result.error
+
+
+@pytest.mark.asyncio
 async def test_batch_operations_search_create_write_edit_and_read(tmp_path):
     reg = ToolRegistry()
     register_builtin_tools(reg, workspace_dir=tmp_path)

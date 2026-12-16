@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import csv
 import contextvars
 import difflib
+from decimal import Decimal, InvalidOperation
 import html
 import importlib.util
 from itertools import islice
@@ -338,6 +340,115 @@ def register_builtin_tools(
         if len(text) > 20000:
             text = text[:20000] + "\n...[truncado]"
         return {"ok": True, "path": _rel_display(p), "content": text}
+
+    def analyze_csv(args: dict[str, Any]) -> dict[str, Any]:
+        """Return deterministic numeric and optional row-wise revenue summaries for CSV/TSV files."""
+        p = resolve_workspace_path(args["path"], ws)
+        if p.suffix.casefold() not in {".csv", ".tsv"}:
+            return {"ok": False, "error": "Formato não suportado; informe um arquivo .csv ou .tsv."}
+        if not p.is_file():
+            return {"ok": False, "error": f"Arquivo não encontrado: {args['path']}"}
+        if p.stat().st_size > 10 * 1024 * 1024:
+            return {"ok": False, "error": "CSV excede o limite de 10 MiB."}
+
+        text = p.read_text(encoding="utf-8-sig", errors="replace")
+        try:
+            dialect = csv.Sniffer().sniff(text[:8192], delimiters=",;\t|")
+        except csv.Error:
+            dialect = csv.excel_tab if p.suffix.casefold() == ".tsv" else csv.excel
+        reader = csv.DictReader(text.splitlines(), dialect=dialect)
+        columns = [str(name or "").strip() for name in (reader.fieldnames or [])]
+        if not columns or any(not name for name in columns):
+            return {"ok": False, "error": "Não foi possível identificar cabeçalhos válidos."}
+        rows = list(islice(reader, 100_001))
+        if len(rows) > 100_000:
+            return {"ok": False, "error": "CSV excede o limite de 100.000 linhas."}
+
+        def parse_decimal(value: Any) -> Decimal | None:
+            raw = str(value or "").strip().replace("$", "").replace("€", "").replace("£", "").replace(" ", "")
+            if not raw:
+                return None
+            if "," in raw and "." in raw:
+                if raw.rfind(",") > raw.rfind("."):
+                    raw = raw.replace(".", "").replace(",", ".")
+                else:
+                    raw = raw.replace(",", "")
+            elif "," in raw:
+                raw = raw.replace(",", ".")
+            try:
+                number = Decimal(raw)
+                return number if number.is_finite() else None
+            except InvalidOperation:
+                return None
+
+        def number(value: Decimal) -> int | float:
+            return int(value) if value == value.to_integral_value() else float(value)
+
+        summaries: dict[str, dict[str, int | float]] = {}
+        for column in columns:
+            values = [parsed for row in rows if (parsed := parse_decimal(row.get(column))) is not None]
+            if values:
+                total = sum(values, Decimal(0))
+                summaries[column] = {
+                    "count": len(values), "sum": number(total),
+                    "mean": number(total / len(values)),
+                    "min": number(min(values)), "max": number(max(values)),
+                }
+
+        result: dict[str, Any] = {
+            "ok": True, "path": _rel_display(p), "rows": len(rows),
+            "columns": columns, "numeric_summaries": summaries,
+        }
+        normalized_columns = {
+            re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", column).encode("ascii", "ignore").decode("ascii").casefold()): column
+            for column in columns
+        }
+        quantity_column = str(args.get("quantity_column") or "").strip()
+        price_column = str(args.get("unit_price_column") or "").strip()
+        group_by = str(args.get("group_by") or "").strip()
+        quantity_requested = bool(quantity_column)
+        price_requested = bool(price_column)
+        if not quantity_column:
+            quantity_column = next((normalized_columns[key] for key in (
+                "quantity", "qty", "units", "unit", "quantidade", "qtd", "unidades",
+            ) if key in normalized_columns), "")
+        if not price_column:
+            price_column = next((normalized_columns[key] for key in (
+                "unitprice", "price", "preco", "precounitario", "valorunitario",
+            ) if key in normalized_columns), "")
+        if not group_by:
+            group_by = next((normalized_columns[key] for key in (
+                "product", "produto", "item", "sku", "category", "categoria",
+            ) if key in normalized_columns), "")
+        if (quantity_requested or price_requested) and (
+            quantity_column not in columns or price_column not in columns
+        ):
+            return {"ok": False, "error": "quantity_column e unit_price_column devem corresponder aos cabeçalhos do CSV."}
+        if quantity_column and price_column:
+            if group_by and group_by not in columns:
+                return {"ok": False, "error": "group_by deve corresponder a um cabeçalho do CSV."}
+            revenues: list[Decimal] = []
+            grouped: dict[str, Decimal] = {}
+            skipped = 0
+            for row in rows:
+                quantity = parse_decimal(row.get(quantity_column))
+                price = parse_decimal(row.get(price_column))
+                if quantity is None or price is None:
+                    skipped += 1
+                    continue
+                revenue = quantity * price
+                revenues.append(revenue)
+                if group_by:
+                    key = str(row.get(group_by) or "(vazio)").strip() or "(vazio)"
+                    grouped[key] = grouped.get(key, Decimal(0)) + revenue
+            total = sum(revenues, Decimal(0))
+            result["row_wise_revenue"] = {
+                "total": number(total),
+                "mean_per_valid_row": number(total / len(revenues)) if revenues else None,
+                "valid_rows": len(revenues), "skipped_rows": skipped,
+                "group_totals": {key: number(value) for key, value in sorted(grouped.items())},
+            }
+        return result
 
     def write_file(args: dict[str, Any]) -> dict[str, Any]:
         p = resolve_workspace_path(args["path"], ws)
@@ -1405,6 +1516,7 @@ def register_builtin_tools(
         ("search_skills", "Busca skills especializadas e instruções operacionais por domínio.", "discovery", ToolRiskLevel.LOW, {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}, search_skills_tool),
         ("search_memories", "Pesquisa memórias persistentes relevantes do usuário.", "memory", ToolRiskLevel.LOW, {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}, search_memories_tool),
         ("read_file", "Lê o conteúdo de um arquivo na pasta de trabalho atual.", "filesystem", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}, read_file),
+        ("analyze_csv", "Calcula resumos numéricos reproduzíveis de CSV/TSV local. Para receita por linha, informe quantity_column e unit_price_column; group_by soma por categoria. Use esta ferramenta para números de planilhas em vez de estimar mentalmente. Não executa código.", "data", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}, "quantity_column": {"type": "string"}, "unit_price_column": {"type": "string"}, "group_by": {"type": "string"}}, "required": ["path"]}, analyze_csv),
         ("write_file", "Cria ou sobrescreve um arquivo na pasta de trabalho atual.", "filesystem", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}, write_file),
         ("edit_file", "Substitui um trecho exato de texto em um arquivo na pasta de trabalho atual.", "filesystem", ToolRiskLevel.MEDIUM, {"type": "object", "properties": {"path": {"type": "string"}, "target": {"type": "string"}, "replacement": {"type": "string"}}, "required": ["path", "target", "replacement"]}, edit_file),
         ("list_directory", "Lista arquivos e pastas da pasta de trabalho atual.", "filesystem", ToolRiskLevel.LOW, {"type": "object", "properties": {"path": {"type": "string"}}}, list_directory),
