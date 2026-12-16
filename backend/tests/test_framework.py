@@ -2424,7 +2424,7 @@ Isso é apenas uma demonstração; nenhum arquivo foi fornecido.'''
     events = [event async for event in runtime.run_stream(
         db_session,
         session_id=session.id,
-        user_message="É possível modificar um APK sem o código-fonte?",
+        user_message="O que significa a estrutura de um APK?",
         provider_override=provider.config,
         use_context=False,
     )]
@@ -2942,6 +2942,116 @@ def test_web_disabled_recognizes_direct_no_internet_requests():
 
     assert AgentRuntime._web_disabled("N\u00e3o use internet para este pedido.")
     assert AgentRuntime._web_disabled("N\u00e3o use a web.")
+
+
+def test_niche_apk_questions_trigger_research_but_respect_offline_request():
+    from app.core.agent.runtime import AgentRuntime
+
+    question = "É possível modificar um APK sem o código-fonte?"
+    assert AgentRuntime._needs_web_search(question)
+    assert not AgentRuntime._needs_web_search(f"{question} Responda offline, sem internet.")
+
+
+@pytest.mark.asyncio
+async def test_apk_question_searches_locally_routed_web_tool_and_selects_skills(db_session, tmp_path, monkeypatch):
+    class LocalResearchProvider(BaseLLMProvider):
+        def __init__(self):
+            super().__init__(ProviderConfigContract(
+                id="apk-local-research", name="Local mock", provider_type=ProviderType.LLAMA_CPP,
+                base_url="http://127.0.0.1:8080", model_id="mock-local",
+            ))
+            self.calls = 0
+
+        async def healthcheck(self):
+            return ProviderStatus.ONLINE, {}
+
+        async def list_models(self):
+            return ["mock-local"]
+
+        async def chat_complete(self, messages, tools=None):
+            return {"content": "A documentação consultada confirma que a assinatura precisa ser verificada."}
+
+        async def chat_stream(self, messages, tools=None):
+            self.calls += 1
+            yield {
+                "content": "A documentação consultada confirma que a assinatura precisa ser verificada.",
+                "tool_calls": [],
+            }
+
+    provider = LocalResearchProvider()
+    monkeypatch.setattr("app.core.agent.runtime.build_provider_client", lambda _cfg: provider)
+    skills = SkillRegistry()
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path, skill_registry=skills)
+    searches = []
+
+    def search_locally(args):
+        searches.append(args["query"])
+        return {"ok": True, "results": [{
+            "title": "Android app signing",
+            "url": "https://developer.android.com/studio/publish/app-signing",
+            "snippet": "Updates require a matching signing certificate.",
+        }]}
+
+    registry.get("web_search").handler = search_locally
+    runtime = AgentRuntime(tool_registry=registry, skill_registry=skills)
+    session = SessionService().create_session(db_session, title="Pesquisa técnica local")
+    events = [event async for event in runtime.run_stream(
+        db_session,
+        session_id=session.id,
+        user_message="É possível modificar um APK sem o código-fonte?",
+        provider_override=provider.config,
+    )]
+
+    planning = next(event["data"] for event in events if event["event"] == "agent.planning")
+    calls = [event["data"] for event in events if event["event"] == "agent.tool_call"]
+    assert calls and [call["name"] for call in calls] == ["web_search"]
+    assert len(searches) == 1 and "APK" in searches[0]
+    assert "Android Developers" in searches[0] and "Apktool" in searches[0]
+    assert {"reverse_engineering", "research_assistant"}.issubset(set(planning["skill_ids"]))
+    assert provider.calls == 1
+
+
+def test_web_search_prioritizes_primary_apk_docs_when_general_results_are_empty(tmp_path, monkeypatch):
+    from app.engines.tools.builtin import register_builtin_tools
+
+    class FakeResponse:
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+
+        def __init__(self, url):
+            self.url = url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def geturl(self):
+            return self.url
+
+        def read(self, *_args):
+            if "duckduckgo.com" in self.url:
+                return b"<html></html>"
+            return b"<html><title>Official docs</title><body>APK signing and package verification documentation</body></html>"
+
+    monkeypatch.setattr(
+        "app.engines.tools.builtin.urllib.request.urlopen",
+        lambda request, **_kwargs: FakeResponse(request.full_url),
+    )
+    registry = ToolRegistry()
+    register_builtin_tools(registry, workspace_dir=tmp_path)
+
+    result = registry.get("web_search").handler({"query": "APK modification and signing documentation"})
+
+    assert result["ok"] is True
+    urls = [item["url"] for item in result["results"]]
+    assert urls[:3] == [
+        "https://developer.android.com/studio/debug/apk-analyzer",
+        "https://developer.android.com/studio/publish/app-signing",
+        "https://developer.android.com/tools/apksigner",
+    ]
+    assert "APK signing and package verification documentation" in result["top_page_excerpt"]
 
 
 def test_explicit_tool_allowlist_is_always_exposed(tmp_path):

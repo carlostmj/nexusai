@@ -31,7 +31,7 @@ PROMPTS = {
     "project_architect": "analise a arquitetura e estrutura deste projeto",
     "python_developer": "crie um projeto Python com pytest e pyproject.toml",
     "research_assistant": "pesquise na web a documentacao oficial mais recente",
-    "reverse_engineering": "faca engenharia reversa desse executavel legado",
+    "reverse_engineering": "posso modificar um APK sem o codigo fonte e analisar DEX",
     "skill_creator": "crie uma nova skill especializada",
     "sql_engineer": "otimize esta query SQL e crie uma migracao",
     "system_operator": "liste os arquivos do computador com PowerShell",
@@ -78,6 +78,14 @@ def test_media_downloader_skill_uses_artist_search_and_duplicate_filtering():
     assert "query" in skill.instructions
     assert "artista" in skill.instructions
     assert "duplicidade" in skill.instructions
+
+
+def test_reverse_engineering_skill_distinguishes_dex_smali_and_native_code():
+    skill = SkillRegistry(ROOT / "skills")._skills["reverse_engineering"]
+    instructions = skill.instructions.casefold()
+    assert "smali" in instructions and "dex" in instructions
+    assert "não afirme que apktool não modifica dex" in instructions
+    assert "bibliotecas `.so`" in instructions
 
 
 def test_greeting_does_not_activate_unrelated_skills():

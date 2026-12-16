@@ -1468,6 +1468,18 @@ class AgentRuntime:
         )
         if AgentRuntime._web_disabled(low):
             return False
+        normalized = normalize(low)
+        niche_technical_topic = bool(re.search(
+            r"\b(?:apktool|apks?|dex|smali|firmware|bootloader|rom)\b",
+            normalized,
+        ))
+        asks_niche_capability = bool(re.search(
+            r"\b(?:possivel|como|tem como|da para|pode|consegue|modificar|alterar|"
+            r"descompilar|recompilar|adicionar|hack|sem (?:o )?codigo fonte)\b",
+            normalized,
+        ))
+        if niche_technical_topic and asks_niche_capability:
+            return True
         return any(t in low for t in triggers) or bool(re.search(
             r"\b(?:pesquise|versao (?:atual|mais recente)|preco (?:de hoje|atual)|"
             r"quanto custa hoje|dados atualizados|ultimas noticias|quem e o atual|"
@@ -2117,6 +2129,13 @@ class AgentRuntime:
         media_download_request = _is_media_download_request(intent, media_dl_active)
         url_fetches = explicit_urls if can_fetch and not media_download_request else []
         auto_query = self._public_query(user_message) if can_search and not attachments and not roots and not media_dl_active else ""
+        if auto_query and re.search(r"\b(?:apktool|apks?|dex|smali)\b", normalize(user_message)):
+            # 3B local models tend to accept the first search snippets as authoritative.
+            # Bias niche Android reverse-engineering research toward primary docs.
+            auto_query = (
+                f"{auto_query} Android Developers APK Analyzer DEX apksigner official "
+                "documentation Apktool decode rebuild guide"
+            )
         needs_search = bool(auto_query and self._needs_web_search(user_message))
         if needs_search and use_context:
             active_skills = self.skill_registry.select_relevant(skill_prompt, [*(manual_skills or []), "research_assistant"])
@@ -2151,6 +2170,20 @@ class AgentRuntime:
         if required_calculation:
             effective_system += (
                 "\nConta aritmetica direta: use calculate para obter o resultado exato; nao estime nem altere a saida da ferramenta."
+            )
+        if needs_search and re.search(r"\b(?:apktool|apks?|dex|smali)\b", normalize(user_message)):
+            effective_system += (
+                "\nPesquisa tecnica sobre APK: baseie afirmacoes somente no conteudo retornado pelas fontes; "
+                "priorize Android Developers e a documentacao oficial do Apktool. Se as fontes nao sustentarem "
+                "um detalhe, diga que nao foi confirmado e nao invente ferramentas, capacidades ou comandos. "
+                "Separe manifesto/recursos, codigo DEX e bibliotecas nativas. APK Analyzer inspeciona o pacote; "
+                "adicionar assets nao cria comportamento novo. Apktool decodifica DEX em Smali e pode montar "
+                "Smali modificado de volta em DEX ao reconstruir pacotes compativeis; isso nao recupera o projeto "
+                "Java/Kotlin original. Bibliotecas .so exigem ferramentas nativas proprias. Qualquer mudanca "
+                "invalida a assinatura; atualizar uma instalacao existente por cima exige a chave de "
+                "assinatura original. Cite somente URLs presentes no resultado da pesquisa. Se a ferramenta de "
+                "pesquisa falhar ou nao retornar fontes, nao diga que a pesquisa confirmou algo nem invente "
+                "citacoes; identifique claramente o que nao foi verificado externamente."
             )
 
         if use_context:

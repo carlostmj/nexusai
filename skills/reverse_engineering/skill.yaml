@@ -1,6 +1,6 @@
 id: reverse_engineering
 name: Engenharia reversa de software
-description: Reconstrução de fluxos, regras de negócio e contratos a partir de código legado e exemplos.
+description: Análise estática de código legado, APK/DEX e executáveis para reconstruir fluxos, regras e contratos.
 category: engineering
 version: "2.0.0"
 priority: 88
@@ -14,6 +14,11 @@ triggers:
   - "mapear o fluxo"
   - "entender código legado"
   - "recuperar regras de negócio"
+  - "apk"
+  - "apktool"
+  - "dex"
+  - "smali"
+  - "android package"
 required_tools:
   - list_directory
   - search_files

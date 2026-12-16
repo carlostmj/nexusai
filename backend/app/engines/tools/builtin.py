@@ -682,6 +682,18 @@ def register_builtin_tools(
             {"title": _strip_html(t), "url": _decode_ddg_url(html.unescape(h)), "snippet": _strip_html(s1 or s2 or "")}
             for h, t, s1, s2 in blocks[:max_results]
         ]
+        if re.search(r"\b(?:apktool|apks?|dex|smali)\b", _norm_ascii(query)):
+            # General rankings often place tutorials ahead of primary documentation.
+            # Put canonical references first and fetch their contents below.
+            primary_docs = [
+                {"title": "Android APK Analyzer", "url": "https://developer.android.com/studio/debug/apk-analyzer", "snippet": "Official Android Studio documentation for inspecting APK contents."},
+                {"title": "Android app signing", "url": "https://developer.android.com/studio/publish/app-signing", "snippet": "Official documentation for Android application signing and update compatibility."},
+                {"title": "Android apksigner", "url": "https://developer.android.com/tools/apksigner", "snippet": "Official tool for signing and verifying APK files."},
+                {"title": "Apktool CLI documentation", "url": "https://apktool.org/docs/cli-parameters/", "snippet": "Official Apktool command reference."},
+                {"title": "Apktool build guide", "url": "https://apktool.org/docs/build/", "snippet": "Official Apktool documentation for rebuilding decoded packages."},
+            ]
+            primary_urls = {item["url"] for item in primary_docs}
+            results = (primary_docs + [item for item in results if item["url"] not in primary_urls])[:max_results]
         if not results:
             return {"ok": False, "error": "A pesquisa não retornou fontes. Tente outra consulta ou informe que não foi possível confirmar a informação."}
         # Preserve espaço de contexto para a resposta. O agente pode abrir outras fontes sob demanda.
